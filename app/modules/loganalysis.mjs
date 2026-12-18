@@ -1895,9 +1895,52 @@ const NAME_ROLES = {
   commanded_afr: { role: "commandedAfr", as: "afr" }, commanded_lambda: { role: "commandedAfr", as: "lambda" },
 };
 
+// A mixture channel can be λ (below 1 rich), EQ (ABOVE 1 rich) or AFR (about
+// 14.7 × λ). Inside a formula those are three different numbers for the same
+// mixture, and two of them run in opposite directions. The analysis settles the
+// scale once and converts; a formula can still reach a mixture column raw —
+// through a VCM Scanner reference ([2701]), a role name (widebandAfr), or a
+// second wideband — so every mixture input is classified, and a formula that
+// would compare two different scales is refused rather than computed.
+const FAMILY_WORDS = { lambda: "λ (below 1.00 = rich)", eq: "EQ (ABOVE 1.00 = rich)", afr: "AFR" };
+const isMixtureHeader = h => {
+  const u = detectUnit(h || "");
+  if (u?.known) return /^(λ|afr|eq)$/i.test(u.unit);   // a declared unit settles it: "AEM Oil Pressure [psi]" is not
+  return [...PATTERNS.widebandAfr, ...PATTERNS.commandedAfr].some(re => re.test(h || ""))
+    && !/trim|fuel\s*sys|status|volt|press|temp|oil|boost/i.test(h || "");
+};
+
+// Checked when a formula is SAVED, before any log exists: what can be told
+// from the names alone. The full check runs on every log in mathChannels.
+export function mixtureLint(expression) {
+  const c = compile(expression || "");
+  if (!c.ok) return [];
+  const vars = c.vars.map(v => v.toLowerCase());
+  const out = [];
+  const lam = vars.filter(v => v === "wb_lambda" || v === "commanded_lambda");
+  const afr = vars.filter(v => v === "wb_afr" || v === "commanded_afr");
+  if (lam.length && afr.length)
+    out.push(`mixes λ (${lam.join(", ")}) with AFR (${afr.join(", ")}) — about 14.7× apart, so the result is a large figure that looks like a real rich or lean reading. Use all-λ or all-AFR names; it will not be computed as written.`);
+  const raw = c.vars.filter(v => v === "widebandAfr" || v === "commandedAfr");
+  if (raw.length)
+    out.push(`${raw.join(", ")} reads the column exactly as logged, which may be λ, EQ (above 1.00 = rich) or AFR on either stoich. WB_LAMBDA / Commanded_LAMBDA (or WB_AFR / Commanded_AFR) are converted onto one scale first.`);
+  if (c.refs.length && (lam.length || afr.length || raw.length))
+    out.push("combines a scanner reference with a mixture input — if the reference is a wideband or commanded column, its scale is checked against the others on each log, and the formula is refused there if they differ.");
+  return out;
+}
+
 export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null, stoichs = null } = {}) {
   const computed = [], skipped = [];
   const ids = parsed.parameterIds || [];
+  const sample = i => parsed.rows.map(r => num(r, i)).filter(v => v !== null).slice(0, 400);
+  const trimCols = new Set([].concat(ch.ltft ?? [], ch.stft ?? []));
+  // the analysis's own view of when the wideband can be believed, built once
+  let wbReader = ch.widebandAfr !== undefined && scales?.wb?.scale
+    ? makeWidebandReader(parsed, ch, scales.wb.scale, stoichs?.wb?.value) : null;
+  // a reader that can convert nothing (AFR with no stoich) would drop every row
+  if (wbReader && !parsed.rows.some(r => wbReader.read(r) !== null)) wbReader = null;
+  const loop = makeLoopReader(parsed, ch);
+
   for (const f of formulas || []) {
     const base = { id: f.id, name: f.name, expression: f.expression, unit: f.units || "" };
     const platform = f.platform || "any";
@@ -1907,12 +1950,22 @@ export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null
     if (!c.vars.length && !c.refs.length) { skipped.push({ ...base, reason: "has no inputs" }); continue; }
 
     // resolve every input to a column (or the bank average for trims)
-    const inputs = {}, caveats = [], missing = [];
+    const inputs = {}, caveats = [], missing = [], mixture = {};
+    let directionWarn = false;
+    // What scale a RAW mixture input is on: the analysis's decision for the
+    // wideband and commanded columns, the column's own evidence for any other.
+    const rawMixture = (label, cols) => {
+      const role = cols.every(i => i === ch.widebandAfr) ? "wb" : cols.every(i => i === ch.commandedAfr) ? "cmd" : null;
+      if (!role && !cols.some(i => isMixtureHeader(parsed.headers[i]))) return;
+      const sc = role === "wb" ? scales?.wb : role === "cmd" ? scales?.cmd : detectScale(parsed.headers[cols[0]], sample(cols[0]));
+      mixture[label] = { scale: sc?.scale ?? null, raw: true, role };
+    };
     for (const r of c.refs) {
       const col = ids.indexOf(r.parameterID);
       if (col < 0) { missing.push(r.token); continue; }
       inputs[r.token] = [col];
       if (r.unitId) caveats.push(`${r.token}: unit code ${r.unitId} cannot be checked against the log's unit (${detectUnit(parsed.headers[col])?.unit || "not stated"})`);
+      rawMixture(r.token, [col]);
     }
     const convertFor = {};
     for (const v of c.vars) {
@@ -1929,15 +1982,85 @@ export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null
           missing.push(`${v} (its scale or stoich could not be established)`); continue;
         }
         convertFor[v] = raw => { const l = toLambda(raw, sc.scale, stoich); return l === null ? null : spec.as === "afr" ? l * basis : l; };
+        mixture[v] = { scale: spec.as, raw: false, assumed: sc.scale === "ratio-ambiguous" };
         if (spec.as === "afr") caveats.push(`${v} expressed as λ × ${basis} (the wideband's display stoich), so every AFR in the formula is on one basis`);
-        // the analysis says this loudly; a formula built on the same column must too
-        if (sc.scale === "ratio-ambiguous") caveats.push(`${v}: the log does not say whether this column is λ or EQ, and nothing in it settled the question — it was read as λ. If it is EQ, rich and lean are swapped in this result`);
-      }
+      } else rawMixture(v, inputs[v]);
     }
     if (missing.length) { skipped.push({ ...base, reason: `needs ${missing.join(", ")}, which this log does not have` }); continue; }
 
+    // ---- mixture inputs: one scale per formula, or no result ----
+    const mixed = Object.entries(mixture);
+    const family = m => (m.scale === "ratio-ambiguous" ? "lambda" : m.scale);
+    const unknown = mixed.filter(([, m]) => !m.scale);
+    const families = [...new Set(mixed.filter(([, m]) => m.scale).map(([, m]) => family(m)))];
+    const named = mixed.map(([k, m]) => `${k} is ${m.scale ? FAMILY_WORDS[family(m)] : "a mixture of unknown scale"}`).join(", ");
+    if (unknown.length && mixed.length > 1) {
+      skipped.push({ ...base, direction: true, reason: `cannot tell whether ${unknown.map(([k]) => k).join(", ")} is λ, EQ or AFR, so comparing it with the other mixture input could invert lean and rich (${named})` });
+      continue;
+    }
+    if (families.length > 1) {
+      const why = families.includes("eq") && families.length > 1
+        ? "λ and EQ run in opposite directions, so a lean mixture would come out rich and a rich one lean"
+        : "AFR is about 14.7 × λ, so the result is a scale error that reads as a large, plausible-looking rich or lean figure";
+      skipped.push({ ...base, direction: true, reason: `mixes mixture scales — ${named}. ${why}. Use WB_LAMBDA and Commanded_LAMBDA (or WB_AFR and Commanded_AFR): the app converts both onto one scale` });
+      continue;
+    }
+    // AFR against AFR is only fair on one stoich. The converted names and the
+    // wideband's own AFR sit on the wideband's display stoich; the PCM's raw
+    // commanded AFR sits on the PCM's (14.12 on this car against 14.7).
+    const afrIn = mixed.filter(([, m]) => family(m) === "afr");
+    if (afrIn.length > 1) {
+      const wbS = stoichs?.wb?.value, pcmS = stoichs?.pcm?.value;
+      const basisOf = m => (!m.raw || m.role === "wb") ? wbS : m.role === "cmd" ? pcmS : null;
+      const bases = afrIn.map(([k, m]) => [k, basisOf(m)]);
+      const known = bases.filter(([, b]) => b);
+      const lo = Math.min(...known.map(([, b]) => b)), hi = Math.max(...known.map(([, b]) => b));
+      if (known.length > 1 && (hi - lo) / lo > 0.005) {
+        skipped.push({ ...base, direction: true, reason: `compares AFRs built on different stoichs (${known.map(([k, b]) => `${k}: ${b}`).join(", ")}): a row exactly on target would read ${(100 * (hi - lo) / lo).toFixed(1)} % off. Use WB_AFR and Commanded_AFR, which are put on one basis` });
+        continue;
+      }
+      if (known.length < bases.length) { caveats.push(`compares AFR inputs whose stoich could not all be established (${bases.filter(([, b]) => !b).map(([k]) => k).join(", ")}) — if they differ, every figure is biased lean or rich by the difference`); directionWarn = true; }
+    }
+    for (const [k, m] of mixed) {
+      if (m.raw && m.scale === "eq") { caveats.push(`${k} is EQ (fuel ÷ air): ABOVE 1.00 is rich — the opposite of λ. Read the sign of this result with that in mind`); directionWarn = true; }
+      if (m.scale === "ratio-ambiguous" || m.assumed) {
+        // the analysis says this loudly; a formula built on the same column must too
+        caveats.push(`${k}: the log does not say whether this column is λ or EQ, and nothing in it settled the question — it was read as λ. If it is EQ, rich and lean are swapped in this result`);
+        directionWarn = true;
+      }
+    }
+
+    // ---- rows the wideband cannot speak for ----
+    const usesWb = Object.values(inputs).some(cols => cols.includes(ch.widebandAfr));
+    const usesTrim = Object.values(inputs).some(cols => cols.some(i => trimCols.has(i)));
+    let sensorOff = 0, fuelCut = 0, held = null, heldT = null;
+    const ti = ch.time ?? parsed.timeIdx;
+    const excluded = row => {
+      if (!usesWb || !wbReader) return false;
+      // the status channel logs less often than the wideband: hold its last
+      // value for up to 1 s, or fuel-cut rows between two samples slip through
+      const t = num(row, ti), now = loop?.(row);
+      if (now) { held = now; heldT = t; }
+      const s = now || (held && t !== null && heldT !== null && t - heldT <= 1 ? held : null);
+      if (num(row, ch.widebandAfr) === null) return false;
+      const l = wbReader.read(row);
+      // controller off or heating reads absurdly RICH: a false rich, not data
+      if (l === null) { sensorOff++; return true; }
+      // decel fuel cut: the sensor reads air, a false LEAN. The same rule as
+      // the VE analysis and the event timeline: "Accel/Decel" with λ 1.00
+      // commanded. Accel enrichment commands rich, so a real lean tip-in —
+      // worth seeing — is never taken for fuel cut.
+      const cmd = ch.commandedAfr !== undefined ? toLambda(num(row, ch.commandedAfr), scales?.cmd?.scale, stoichs?.pcm?.value) : null;
+      if (s && !s.closed && s.reason === "accelDecel" && cmd !== null && Math.abs(cmd - 1) <= 0.02) { fuelCut++; return true; }
+      return false;
+    };
+    if (usesWb && loop && ch.commandedAfr === undefined) { caveats.push("no commanded mixture channel, so decel fuel cut could not be told from accel enrichment and was not left out — the leanest figures may be fuel cut, not combustion"); directionWarn = true; }
+    if (usesWb && !loop) { caveats.push("no fuel-system status channel, so decel fuel cut could not be left out — the sensor reads air there, so the leanest figures may be fuel cut, not combustion"); directionWarn = true; }
+    if (usesTrim) caveats.push("averaged over every row, open loop included, where the PCM is not adjusting trims — for MAF corrections use the MAF table, which uses warm, steady, closed-loop rows only");
+
     let n = 0, sum = 0, min = Infinity, max = -Infinity;
     for (const row of parsed.rows) {
+      if (excluded(row)) continue;
       const env = {};
       for (const [k, cols] of Object.entries(inputs)) {
         const vals = cols.map(i => num(row, i)).filter(x => x !== null);
@@ -1949,10 +2072,12 @@ export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null
       if (!Number.isFinite(v)) continue;
       n++; sum += v; if (v < min) min = v; if (v > max) max = v;
     }
+    if (sensorOff) caveats.push(`${sensorOff.toLocaleString()} row(s) left out where the wideband was off, heating or settling (it reads falsely rich then)`);
+    if (fuelCut) caveats.push(`${fuelCut.toLocaleString()} row(s) of decel fuel cut left out (the sensor reads air, falsely lean)`);
     if (!n) { skipped.push({ ...base, reason: "its inputs never appear together on one row of this log" }); continue; }
     computed.push({ ...base, samples: n, min: +min.toFixed(3), avg: +(sum / n).toFixed(3), max: +max.toFixed(3),
                     inputs: Object.fromEntries(Object.entries(inputs).map(([k, cols]) => [k, cols.map(i => parsed.headers[i]).join(" + ")])),
-                    status: f.status || "unverified", caveats });
+                    status: f.status || "unverified", caveats, directionWarning: directionWarn });
   }
   return { computed, skipped, note: "Computed from your formulas on this log's rows. Unverified formulas stay unverified — check one against a known value before trusting it." };
 }

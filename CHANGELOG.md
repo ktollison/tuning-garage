@@ -10,6 +10,38 @@ the public project.
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-18
+
+Math channels can no longer turn lean into rich. No new requirements: still
+Node 26.
+
+### Added
+
+- Saving a formula checks its mixture inputs at once and shows a dialog if it
+  mixes λ and AFR names or reads a mixture column raw.
+- Direction caveats on what cannot be refused: a raw EQ input (above 1.00 is
+  rich), AFR inputs whose stoich is unknown, and no fuel-system status channel
+  (fuel cut could not be left out). Trim formulas note that they average every
+  row, open loop included, and point to the MAF table.
+- `scripts/test/math-direction.test.mjs`: 16 checks on logs with known answers.
+
+### Fixed
+
+- Math channels no longer count wideband readings the sensor cannot vouch
+  for. Rows where the controller is off, heating or settling (falsely rich)
+  and decel fuel-cut rows (the sensor reads air, falsely lean) are left out,
+  by the same rules the wideband and VE analysis already use — fuel cut is
+  "Accel/Decel" with λ 1.00 commanded, so a real lean tip-in under accel
+  enrichment stays visible — and the result says how many. On a
+  real cruise log, the AFR-error formula averaged 6.7 % rich from 1,406
+  warm-up rows; with them left out it reads 0.5 % lean.
+- A formula that would compare two mixture scales is refused, not computed:
+  λ against AFR (a scale error that reads as a plausible rich figure), λ
+  against EQ (opposite directions, so lean reads rich), and AFRs on two
+  stoichs (the wideband's 14.7 against the PCM's 14.12, about 4 % off on
+  every row). This covers mixture columns reached raw, through a scanner
+  reference or a role name, not only the converted names.
+
 ## [0.48.0] - 2026-12-17
 
 **Tuning Garage now requires Node 26**, the newest LTS line. Install the
@@ -555,7 +587,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.48.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.49.0...HEAD
+[0.49.0]: https://github.com/ktollison/tuning-garage/compare/v0.48.0...v0.49.0
 [0.48.0]: https://github.com/ktollison/tuning-garage/compare/v0.47.0...v0.48.0
 [0.47.0]: https://github.com/ktollison/tuning-garage/compare/v0.46.0...v0.47.0
 [0.46.0]: https://github.com/ktollison/tuning-garage/compare/v0.45.0...v0.46.0

@@ -1930,8 +1930,9 @@ async function saveMath(e) {
   const f = e.target, b = {};
   for (const k of ["id","name","category","units","expression","inputs","status","notes","source"]) b[k] = f[k].value;
   if (!b.id) delete b.id;
-  await api("/api/usermath", { method: "POST", body: JSON.stringify(b) });
-  flash("Parameter saved");
+  const r = await api("/api/usermath", { method: "POST", body: JSON.stringify(b) });
+  // a lean/rich warning must be read, not glimpsed in a 2.6 s toast
+  if (r.warnings?.length) alert(`Saved, but check this formula:\n\n• ${r.warnings.join("\n\n• ")}`); else flash("Parameter saved");
   await load();
   return false;
 }

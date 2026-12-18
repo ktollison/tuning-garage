@@ -15,7 +15,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import crypto from "node:crypto";
 import { analyzeBuffer } from "./modules/index.mjs";
-import { analyze as analyzeLog, FUELS, parseCsv, normalizeTime, compareAnalyses } from "./modules/loganalysis.mjs";
+import { analyze as analyzeLog, FUELS, parseCsv, normalizeTime, compareAnalyses, mixtureLint } from "./modules/loganalysis.mjs";
 import { logReport, logCompareReport, vehicleReport, binCompareReport } from "./modules/report.mjs";
 import { scrubText, vinInName } from "./modules/scrub.mjs";
 import { PROJECT, STORE, vehicleFields, buildIssue, prefillUrl, ghReady, postWithGh } from "./modules/submission.mjs";
@@ -32,7 +32,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.48.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.49.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -1565,7 +1565,8 @@ async function handleApi(req, res, url) {
       if (i >= 0) data.parameters[i] = { ...data.parameters[i], ...entry }; else data.parameters.push(entry);
     }
     await writeUserMath(data);
-    return send(200, { ok: true });
+    // saved either way; what the names alone show is said now, not at the next log
+    return send(200, { ok: true, warnings: b.delete ? [] : mixtureLint(b.expression || "") });
   }
 
   // ----- git commit + push / sync (fetch + ff-only pull) -----
