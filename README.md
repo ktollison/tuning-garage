@@ -20,7 +20,7 @@ talks to your vehicle.
 3. **Run it** — `start-tuning.cmd` (Windows) or `./start-tuning.sh` (macOS)
    opens the app at <http://127.0.0.1:4590>.
 
-Zero dependencies (plain Node 20+), bound to localhost, and nothing phones
+Zero dependencies (plain Node 26+), bound to localhost, and nothing phones
 home. Your data stays in your repository.
 
 ## Updating to a new release

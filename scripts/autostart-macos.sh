@@ -20,7 +20,7 @@ TARGET="gui/$(id -u)"
 # Resolve node to an absolute path — launchd runs with a minimal PATH that
 # does not include /usr/local/bin or Homebrew, so "node" alone will not work.
 NODE="${NODE:-$(command -v node || true)}"
-[ -x "$NODE" ] || { echo "node not found on PATH. Install Node 18+ or set NODE=/path/to/node."; exit 1; }
+[ -x "$NODE" ] || { echo "node not found on PATH. Install Node 26+ or set NODE=/path/to/node."; exit 1; }
 
 cmd="${1:-install}"
 

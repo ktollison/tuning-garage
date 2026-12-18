@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.47.0**.*
+*Last checked against **v0.48.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on

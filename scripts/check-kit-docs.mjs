@@ -185,11 +185,19 @@ export const CHECKS = [
         const said = read(l).match(/Node\.js (\d+) or newer/)?.[1];
         if (said && Number(said) !== min) fail(`${l} tells the user Node ${said} is needed, but MIN_NODE is ${min}`);
       }
-      for (const d of docs.filter(f => f !== "CHANGELOG.md"))
+      // Every shipped text file, not only the docs: v0.47.0 raised the minimum to
+      // 20 and left "Install Node 18+" in the macOS autostart script and "Node >=
+      // 18" in two code comments, because this looked at Markdown alone. The
+      // changelog is history, and tests hold fixtures, so neither is a promise.
+      const said = files.filter(f => /\.(md|mjs|js|sh|cmd|html)$/.test(f) && !/^(vehicles|templates|definitions)\//.test(f)
+        && f !== "PROGRESSION.md" && f !== "CHANGELOG.md" && !/^scripts\/test\//.test(f) && f !== "scripts/check-kit-docs.mjs");
+      for (const d of said)
         read(d).split("\n").forEach((line, i) => {
           if (!/\bnode\b/i.test(line)) return;
-          for (const m of line.matchAll(/\b(\d{2})(?:\+| or newer)/g))
-            if (Number(m[1]) !== min) fail(`${d}:${i + 1} promises Node ${m[1]}+, but MIN_NODE is ${min}`);
+          for (const m of line.matchAll(/\b(\d{2})(?:\+| or newer)|\bnode(?:\.js)?\s*>=\s*(\d{2})\b/gi)) {
+            const n = Number(m[1] || m[2]);
+            if (n !== min) fail(`${d}:${i + 1} promises Node ${n}+, but MIN_NODE is ${min}`);
+          }
         });
       for (const w of files.filter(f => /^\.github\/workflows\/ci\.ya?ml$/.test(f))) {
         const versions = [...read(w).matchAll(/node-version:\s*\[([^\]]+)\]/g)].flatMap(m => m[1].split(",").map(x => Number(x.replace(/["'\s]/g, ""))));

@@ -21,7 +21,7 @@
 //     preferences, scanner configs and definitions
 //
 // Then it runs the tests and commits. If the tests fail, every change is
-// rolled back and nothing is committed. It needs git and Node 18+, nothing else,
+// rolled back and nothing is committed. It needs git and Node, nothing else,
 // and it talks to GitHub only when you run it.
 
 import { execFileSync, spawnSync } from "node:child_process";

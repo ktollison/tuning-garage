@@ -10,6 +10,61 @@ the public project.
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-17
+
+**Tuning Garage now requires Node 26**, the newest LTS line. Install the
+current LTS from <https://nodejs.org> (Windows) or run `brew upgrade node` (Mac)
+before updating; on an older Node the launchers and the server stop with a
+message saying so. Also: a security hardening for files viewed in the browser,
+downloads that work whatever the file is called, and saves that a crash cannot
+leave half-written.
+
+### Added
+
+- **A daily check that the required Node is still the right one.** It fails 60
+  days before that line reaches end-of-life, and 30 days after a newer line
+  becomes LTS, with the version to move to. v0.47.0 chose Node 20 six months
+  after it had reached end-of-life; nothing in the repository changes when a
+  Node line ages out, so only a schedule can notice.
+- `MAINTAINING.md` has a "Moving to a new Node" checklist.
+
+### Changed
+
+- **Minimum Node is 26** (the newest LTS line, supported until 2029-04-30), in
+  the server, both launchers, the docs and CI. CI tests Node 26.
+- **GitHub Actions are on their current versions** (checkout 7, setup-node 7,
+  github-script 9). The old ones targeted Node 20, which GitHub has deprecated,
+  and every run warned about it.
+- The docs gate's Node check now reads every shipped script and module as well
+  as the docs. It had missed "Install Node 18+" in the macOS autostart script
+  and two code comments.
+
+### Fixed
+
+- **Downloads failed for file names with an em dash or an accented letter** —
+  `LS1 — 9381344.xdf` came back as an error. The real name now goes in the
+  standard encoded form, beside a plain-ASCII stand-in.
+- **A crash or power cut while the app was saving could leave a file
+  truncated.** A half-written `data/user-math.json` stopped every formula save
+  until it was repaired by hand. Files the app rewrites are now written beside
+  themselves and swapped in whole.
+- **Math channels built on a ratio channel the log does not label** now carry
+  the same warning the analysis gives: it was read as λ, and if it is really EQ,
+  rich and lean are swapped in that result.
+- A line break typed into a vehicle profile field or a tune-changelog field
+  could add a stray table row or a fake changelog heading. Each field is now
+  kept to one line.
+
+### Security
+
+- **A file from the repository opened directly in the browser can no longer
+  act as the app.** An HTML or SVG file (a downloaded donor file, say) opened in
+  its own tab ran with the app's permissions, and could have committed, pushed
+  or posted to GitHub. Files are now served sandboxed, with no scripts and no
+  access to the app, and the browser may not guess a different type for them.
+  The app's own links were never affected: they download files or show them as
+  images.
+
 ## [0.47.0] - 2026-11-01
 
 The public kit gets the drift guards its docs were missing, and the problems
@@ -500,7 +555,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.47.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.48.0...HEAD
+[0.48.0]: https://github.com/ktollison/tuning-garage/compare/v0.47.0...v0.48.0
 [0.47.0]: https://github.com/ktollison/tuning-garage/compare/v0.46.0...v0.47.0
 [0.46.0]: https://github.com/ktollison/tuning-garage/compare/v0.45.0...v0.46.0
 [0.45.0]: https://github.com/ktollison/tuning-garage/compare/v0.44.0...v0.45.0

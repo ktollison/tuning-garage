@@ -1930,6 +1930,8 @@ export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null
         }
         convertFor[v] = raw => { const l = toLambda(raw, sc.scale, stoich); return l === null ? null : spec.as === "afr" ? l * basis : l; };
         if (spec.as === "afr") caveats.push(`${v} expressed as λ × ${basis} (the wideband's display stoich), so every AFR in the formula is on one basis`);
+        // the analysis says this loudly; a formula built on the same column must too
+        if (sc.scale === "ratio-ambiguous") caveats.push(`${v}: the log does not say whether this column is λ or EQ, and nothing in it settled the question — it was read as λ. If it is EQ, rich and lean are swapped in this result`);
       }
     }
     if (missing.length) { skipped.push({ ...base, reason: `needs ${missing.join(", ")}, which this log does not have` }); continue; }

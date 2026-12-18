@@ -2,7 +2,7 @@
 // Free software under the GNU General Public License v3 or later, WITHOUT ANY
 // WARRANTY. See LICENSE and NOTICE.md. Read DISCLAIMER.md before tuning.
 
-// Tuning repo web app — local server, zero dependencies (Node >= 18).
+// Tuning repo web app — local server, zero dependencies (Node >= MIN_NODE, below).
 // Reads/writes the real repo files; git remains the source of history.
 // Start:  node app/server.mjs   (TUNING_REPO env var overrides repo root, PORT overrides 4590)
 
@@ -23,16 +23,16 @@ import { parseXdf, readTable, diffTables } from "./modules/xdf.mjs";
 import { detectUnit, convert, DEFAULT_PREFERENCES, QUANTITIES } from "./modules/units.mjs";
 import * as scanner from "./modules/vcmscanner.mjs";
 
-// The oldest Node this app is tested on (CI runs this version and the newest).
-// Docs, launchers and CI must agree with it — scripts/check-kit-docs.mjs checks.
-const MIN_NODE = 20;
+// The Node this app requires and CI tests: the newest LTS line. Docs, launchers
+// and CI must agree with it — scripts/check-kit-docs.mjs checks.
+const MIN_NODE = 26;
 if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
   console.error(`Tuning Garage needs Node.js ${MIN_NODE} or newer; this machine has ${process.version}. Install the LTS version from https://nodejs.org and try again.`);
   process.exit(1);
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.47.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.48.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -107,6 +107,47 @@ function validRev(r, { allowStock = false } = {}) {
 // On a CRLF checkout every table row ended in "\r", so no progression row and
 // no flash-log row matched: an empty tracker, and every revision "never flashed".
 async function readText(file) { return (await fsp.readFile(file, "utf8")).replace(/\r\n/g, "\n"); }
+
+// Every file the app rewrites is written beside itself and then renamed over
+// the original. Written in place, a crash or power cut mid-write left a
+// truncated user-math.json — which readJsonOr then (rightly) refused to
+// overwrite, so no formula could be saved until the file was fixed by hand.
+// A rename is all-or-nothing. Windows can refuse it for a moment while
+// something (an antivirus scan, the search indexer) holds the file, so retry.
+async function writeAtomic(file, data) {
+  // a dot file, so a leftover from a crash is skipped by every listing here
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  await fsp.writeFile(tmp, data);
+  for (let i = 0; ; i++) {
+    try { return await fsp.rename(tmp, file); }
+    catch (e) {
+      if (i < 5 && (e.code === "EPERM" || e.code === "EBUSY" || e.code === "EACCES")) { await new Promise(r => setTimeout(r, 50 * (i + 1))); continue; }
+      await fsp.rm(tmp, { force: true });
+      throw e;
+    }
+  }
+}
+
+// A download's file name, for the Content-Disposition header. A raw name with
+// an em dash or an accented letter is not a legal header value: Node threw
+// ERR_INVALID_CHAR and "LS1 — 9381344.xdf" came back as a 500. The plain
+// filename is an ASCII stand-in; filename* carries the real name (RFC 6266).
+function attachment(name) {
+  const ascii = String(name).replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  // encodeURIComponent leaves ' ( ) * as they are; RFC 5987 does not allow them
+  const ext = encodeURIComponent(name).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${ext}`;
+}
+
+// A file from the repository shown in the browser runs as part of this app if
+// it is HTML or SVG — and the app can commit, push and post to GitHub. A
+// downloaded "donor" file or definition bundle could carry such a page. The
+// sandbox gives it an origin of its own and no scripts; nosniff stops a
+// browser reading a .txt as HTML. Images and fetch() are unaffected.
+const FILE_HEADERS = {
+  "content-security-policy": "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+  "x-content-type-options": "nosniff",
+};
 
 function slug(s) {
   return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "untitled";
@@ -240,7 +281,7 @@ async function updateProgression({ concept, status, notes, milestone, done }) {
     if (!re.test(text)) throw new Error(`milestone not found: ${milestone}`);
     text = text.replace(re, `- [${done ? "x" : " "}] ${milestone}`);
   }
-  await fsp.writeFile(file, text);
+  await writeAtomic(file, text);
 }
 
 // ---------- timeline ----------
@@ -381,7 +422,7 @@ async function updateVehicleBullet(vehicleDir, label, value) {
   const re = new RegExp(`^- ${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: .*$`, "m");
   if (!re.test(text)) throw new Error(`bullet not found in vehicle.md: ${label}`);
   text = text.replace(re, `- ${label}: ${String(value).replace(/\n/g, " ")}`);
-  await fsp.writeFile(file, text);
+  await writeAtomic(file, text);
 }
 
 function parseCurrentState(profile) {
@@ -594,7 +635,7 @@ async function readPrefs() {
 
 async function writePrefs(next) {
   await fsp.mkdir(path.dirname(PREFS_FILE), { recursive: true });
-  await fsp.writeFile(PREFS_FILE, JSON.stringify(next, null, 2) + "\n");
+  await writeAtomic(PREFS_FILE, JSON.stringify(next, null, 2) + "\n");
 }
 
 // ---------- user math ----------
@@ -610,7 +651,7 @@ async function readUserMath() {
 
 async function writeUserMath(data) {
   await fsp.mkdir(path.dirname(USER_MATH), { recursive: true });
-  await fsp.writeFile(USER_MATH, JSON.stringify(data, null, 2) + "\n");
+  await writeAtomic(USER_MATH, JSON.stringify(data, null, 2) + "\n");
 }
 
 // ---------- log analysis options, from a request's query string ----------
@@ -750,7 +791,8 @@ async function handleApi(req, res, url) {
     res.writeHead(200, {
       "content-type": MIME[path.extname(name)] || "application/octet-stream",
       "content-length": st.size,
-      "content-disposition": q.get("dl") ? `attachment; filename="${name}"` : "inline",
+      "content-disposition": q.get("dl") ? attachment(name) : "inline",
+      ...FILE_HEADERS,
     });
     fs.createReadStream(p).pipe(res);
     return;
@@ -833,7 +875,7 @@ async function handleApi(req, res, url) {
         notes: q.get("notes") || "", added: today(),
         ...(existed ? { replaced: today() } : {}),
       };
-      await fsp.writeFile(idxFile, JSON.stringify(idx, null, 2) + "\n");
+      await writeAtomic(idxFile, JSON.stringify(idx, null, 2) + "\n");
       return send(200, { saved: path.relative(REPO, dest), size: body.length, type, replaced: existed });
     }
 
@@ -940,7 +982,7 @@ async function handleApi(req, res, url) {
         const m = ptext.match(/^- \[ \] (Stock read archived[^\n]*)$/m);
         if (m) {
           ptext = ptext.replace(m[0], `- [x] ${m[1]}`);
-          await fsp.writeFile(pfile, ptext);
+          await writeAtomic(pfile, ptext);
           milestoneChecked = true;
         }
       } catch {}
@@ -1066,13 +1108,14 @@ async function handleApi(req, res, url) {
     const b = await jsonBody();
     const file = safeJoin(REPO, path.join("vehicles", b.vehicle || "", "tunes", "CHANGELOG.md"));
     let text = await readText(file);
-    const oneLine = v => String(v || "").replace(/\s*\n\s*/g, " ");
+    // each field is one bullet: a line break would start a line the format does not have
+    const oneLine = v => String(v || "").replace(/\s*[\r\n]+\s*/g, " ").trim();
     const entry = [
       `## ${validRev(b.rev)} — ${validDate(b.date)} — ${oneLine(b.title)}`.trimEnd(),
-      `- **Base:** ${b.base || ""}`,
-      `- **Changed:** ${b.changed || ""}`,
-      `- **Why:** ${b.why || ""}`,
-      `- **Result:** ${b.result || "(pending)"}`,
+      `- **Base:** ${oneLine(b.base)}`,
+      `- **Changed:** ${oneLine(b.changed)}`,
+      `- **Why:** ${oneLine(b.why)}`,
+      `- **Result:** ${oneLine(b.result) || "(pending)"}`,
       "",
     ].join("\n");
     const sep = text.indexOf("\n---\n");
@@ -1081,7 +1124,7 @@ async function handleApi(req, res, url) {
       : text + "\n" + entry;
     // drop the placeholder line once real entries exist
     text = text.replace(/\n\*\(No revisions yet\..*?\)\*\n?/, "\n");
-    await fsp.writeFile(file, text);
+    await writeAtomic(file, text);
     return send(200, { ok: true });
   }
 
@@ -1152,7 +1195,7 @@ async function handleApi(req, res, url) {
         notes: b.notes || "",
       };
     }
-    await fsp.writeFile(file, JSON.stringify(dict, null, 2) + "\n");
+    await writeAtomic(file, JSON.stringify(dict, null, 2) + "\n");
     return send(200, { ok: true, manualCount: Object.keys(dict.manual).length });
   }
 
@@ -1200,7 +1243,7 @@ async function handleApi(req, res, url) {
     const filename = `${slug(p.name) || "parameter"}.MathParameter.xml`;
     res.writeHead(200, {
       "content-type": "application/xml; charset=utf-8",
-      "content-disposition": `attachment; filename="${filename}"`,
+      "content-disposition": attachment(filename),
       "cache-control": "no-store",
     });
     return res.end(xml);
@@ -1334,7 +1377,7 @@ async function handleApi(req, res, url) {
     const csv = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).find(f => f.endsWith(".csv"));
     if (!csv) return send(404, { error: "no such submission" });
     const p = inside(dir, csv);
-    res.writeHead(200, { "content-type": "text/csv", "content-disposition": `attachment; filename="${csv}"`, "cache-control": "no-store" });
+    res.writeHead(200, { "content-type": "text/csv", "content-disposition": attachment(csv), "cache-control": "no-store", ...FILE_HEADERS });
     fs.createReadStream(p).pipe(res);
     return;
   }
@@ -1380,12 +1423,12 @@ async function handleApi(req, res, url) {
     const row = `| ${date} | ${b.rev} | ${cell(b.adapter) || "—"} | ${cell(b.notes) || "—"} |`;
     if (fs.existsSync(logFile)) {
       const text = (await readText(logFile)).trimEnd();
-      await fsp.writeFile(logFile, text + "\n" + row + "\n");
+      await writeAtomic(logFile, text + "\n" + row + "\n");
     } else {
       await fsp.writeFile(logFile,
         `# Flash log — ${b.vehicle}\n\nEvery write recorded here, newest at the bottom. Written by the app only\nafter the full pre-flash checklist has been completed.\n\n| Date | Revision | Adapter | Notes |\n|---|---|---|---|\n${row}\n`);
     }
-    await fsp.writeFile(vfile, vtext);
+    await writeAtomic(vfile, vtext);
 
     // first recorded flash ticks the milestone — proven fact, same rule as the stock read
     let milestoneChecked = false;
@@ -1395,7 +1438,7 @@ async function handleApi(req, res, url) {
       const m = ptext.match(/^- \[ \] (First successful flash[^\n]*)$/m);
       if (m) {
         ptext = ptext.replace(m[0], `- [x] ${m[1]}`);
-        await fsp.writeFile(pfile, ptext);
+        await writeAtomic(pfile, ptext);
         milestoneChecked = true;
       }
     } catch {}
@@ -1432,7 +1475,7 @@ async function handleApi(req, res, url) {
       if (e.code !== "ENOENT")
         return send(200, { moved: path.relative(REPO, dest), warning: `moved, but the move was not logged: ${await describeReadError(readme, e)}` });
     }
-    await fsp.writeFile(readme, text === null ? `# Donor / practice files\n\n${table}`
+    await writeAtomic(readme, text === null ? `# Donor / practice files\n\n${table}`
       : text.includes(HEADING) ? text.trimEnd() + "\n" + row + "\n"     // append under the existing table
       : text.trimEnd() + "\n\n" + table);                              // create the section once
     return send(200, { moved: path.relative(REPO, dest) });
@@ -1484,8 +1527,9 @@ async function handleApi(req, res, url) {
     const field = String(b.field || "");
     const re = new RegExp(`^\\| ${field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\| .*\\|$`, "m");
     if (!re.test(text)) return send(400, { error: `field row not found in vehicle.md: ${field}` });
-    text = text.replace(re, `| ${field} | ${String(b.value || "").replace(/\|/g, "/")} |`);
-    await fsp.writeFile(file, text);
+    // a line break in the value would split the table row and leave a stray line
+    text = text.replace(re, `| ${field} | ${String(b.value || "").replace(/\|/g, "/").replace(/\s*[\r\n]+\s*/g, " ").trim()} |`);
+    await writeAtomic(file, text);
     return send(200, { ok: true });
   }
 

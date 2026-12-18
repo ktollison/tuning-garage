@@ -3,8 +3,8 @@ name: CI
 # CI for the public project AND for every private copy made from it with
 # "Use this template".
 #
-# Everywhere: the tests and a smoke test, on the oldest and newest supported
-# Node. Only on the PUBLIC project (github.repository below): the docs gate,
+# Everywhere: the tests and a smoke test, on the Node the app requires (the
+# newest LTS line). Only on the PUBLIC project (github.repository below): the docs gate,
 # the binary and scrub checks, and the Windows/macOS matrix. A private copy is
 # supposed to hold your stock read and tune files and your own README, and
 # macOS minutes are ten times the price, so none of those run there.
@@ -20,10 +20,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20, 24]
+        node-version: [26]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
 
@@ -67,11 +67,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
-        node-version: [20, 24]
+        node-version: [26]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
       - name: Unit tests

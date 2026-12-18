@@ -76,6 +76,14 @@ console.log("— math channels —");
   t(/does not have/.test(skip("missing")?.reason || ""), "a missing input is reported, never computed as zero");
 }
 {
+  // a unitless wideband whose λ-vs-EQ question nothing in the log settles
+  const rows = Array.from({ length: 30 }, (_, i) => `${(i * 0.1).toFixed(1)},2000,1.02`);
+  const r = analyze(hpt(["Offset", "Engine RPM (SAE)", "Wideband"], ["s", "rpm", ""], rows), { formulas: [{ id: "wb", name: "WB", expression: "WB_LAMBDA * 1" }] });
+  const c = r.math.computed.find(x => x.id === "wb");
+  t(r.wideband?.scale?.scale === "ratio-ambiguous" && c?.caveats.some(x => /λ or EQ/.test(x) && /swapped/.test(x)),
+    "a formula on a channel assumed to be λ says so, as the analysis does");
+}
+{
   const c = compile("[12] * 2");
   t(Number.isNaN(c.eval({ "[12]": null })), "a missing input evaluates to NaN, not 0");
   t(compile("X*-2").eval({ X: 3 }) === -6 && compile("2^3^2").eval({}) === 512, "the shared compiler keeps the unary-minus and power fixes");

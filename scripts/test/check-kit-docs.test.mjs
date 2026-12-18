@@ -110,6 +110,10 @@ fails(edit("reference/api.md", "X-Tuning-Garage", "the header"), "api", /X-Tunin
 fails(edit("start-tuning.sh", ">= 20", ">= 18"), "node", /start-tuning\.sh requires Node 18/, "node: a launcher with a different minimum");
 fails(edit("README.md", "Node 20+", "Node 18+"), "node", /promises Node 18\+/, "node: a doc promising another minimum");
 fails(edit(".github/workflows/ci.yml", "[20, 24]", "[18, 24]"), "node", /tests Node 18/, "node: CI testing a different lowest version");
+fails({ "scripts/autostart.sh": 'echo "node not found. Install Node 18+ or set NODE."\n', "README.md": BASE["README.md"].replace("`scripts/foo.mjs`", "`scripts/foo.mjs`, `scripts/autostart.sh`") },
+  "node", /scripts\/autostart\.sh:1 promises Node 18\+/, "node: a script telling the user another minimum");
+fails({ "app/modules/foo.mjs": "// zero dependencies (Node >= 18)\nexport {};\n" }, "node", /foo\.mjs:1 promises Node 18\+/, "node: a code comment stating another minimum");
+t(run({ "CHANGELOG.md": BASE["CHANGELOG.md"].replace("- Earlier.", "- Earlier. Needs Node 18+.") }).every(p => p.id !== "node"), "node: the changelog's history is not a promise");
 fails(edit(".github/workflows/ci.yml", "      matrix:\n        node-version: [20, 24]\n", ""), "node", /does not set a node-version matrix/, "node: CI with no version matrix");
 fails(edit(".github/workflows/ci.yml", "node scripts/foo.mjs", "node scripts/ghost.mjs"), "workflows", /ghost\.mjs/, "workflows: a workflow that runs a missing script");
 

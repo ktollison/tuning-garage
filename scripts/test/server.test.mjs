@@ -223,6 +223,34 @@ try {
     t(posted.status === 200 && r.issueUrl?.endsWith("/issues/42") && /gist/.test(r.gistUrl), "posted: gist plus issue (stub gh)");
   }
 
+  console.log("— files from the repository, served safely —");
+  {
+    put("donor-files/evil.svg", '<svg xmlns="http://www.w3.org/2000/svg"><script>fetch("/api/git",{method:"POST"})</script></svg>');
+    const r = await fetch(`${base}/api/file?path=donor-files/evil.svg`);
+    const csp = r.headers.get("content-security-policy") || "";
+    t(/\bsandbox\b/.test(csp) && /default-src 'none'/.test(csp), `a file shown in the browser is sandboxed — no scripts, no app origin (${csp})`);
+    t(r.headers.get("x-content-type-options") === "nosniff", "and the browser may not guess another type for it");
+    put("definitions/9381344/LS1 — 9381344 (é).xdf", "<XDFFORMAT/>");
+    const dl = await fetch(`${base}/api/file?dl=1&path=${encodeURIComponent("definitions/9381344/LS1 — 9381344 (é).xdf")}`);
+    const cd = dl.headers.get("content-disposition") || "";
+    t(dl.status === 200 && (await dl.text()) === "<XDFFORMAT/>", `a file named with an em dash and an accent downloads (${dl.status})`);
+    t(/filename\*=UTF-8''LS1%20%E2%80%94%209381344%20%28%C3%A9%29\.xdf/.test(cd) && /filename="[\x20-\x7e]+"/.test(cd), `with its real name, and an ASCII stand-in (${cd})`);
+  }
+
+  console.log("— rewritten files: whole, and one line per field —");
+  {
+    const f = await post("/api/vehicle-field", { vehicle: "test-car", field: "VIN", value: "first\n| Injected | row |\nsecond" });
+    const v = fs.readFileSync(path.join(REPO, "vehicles/test-car/vehicle.md"), "utf8");
+    t(f.status === 200 && /^\| VIN \| first \/ Injected \/ row \/ second \|$/m.test(v) && !/^\| Injected/m.test(v), "a line break in a profile value cannot add a table row");
+    const c = await post("/api/changelog", { vehicle: "test-car", rev: "v003", date: "2026-01-07", title: "t", base: "v002", changed: "MAF\n## v999 — fake", why: "w" });
+    const cl = fs.readFileSync(path.join(REPO, "vehicles/test-car/tunes/CHANGELOG.md"), "utf8");
+    t(c.status === 200 && /- \*\*Changed:\*\* MAF ## v999 — fake$/m.test(cl) && !/^## v999/m.test(cl), "nor a line break in a changelog field forge an entry");
+    await post("/api/preferences", { units: {} });
+    const stray = [REPO, path.join(REPO, "data"), path.join(REPO, "vehicles/test-car"), path.join(REPO, "vehicles/test-car/tunes")]
+      .flatMap(d => fs.readdirSync(d)).filter(n => n.endsWith(".tmp"));
+    t(stray.length === 0 && JSON.parse(fs.readFileSync(path.join(REPO, "data/preferences.json"), "utf8")).units, `saves are written whole and leave no temporary file (${stray.join(", ") || "none"})`);
+  }
+
   console.log("— still up after all of the above —");
   t((await fetch(`${base}/api/state`)).status === 200, "the server survived every refused and malformed request");
 } finally {

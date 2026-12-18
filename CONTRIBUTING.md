@@ -138,7 +138,7 @@ no CLA to sign; contributions are simply under GPL-3.0, same as the rest.
 `main` is protected:
 
 - **CI runs on every pull request** — the tests on Linux, Windows and macOS
-  (Node 20 and 24), the docs-match-the-code check, the no-binaries check and
+  (Node 26), the docs-match-the-code check, the no-binaries check and
   the scrub check. The maintainer does not merge a red one. GitHub does not
   enforce that itself: releases are pushed straight to `main`, which required
   status checks would block.

@@ -34,6 +34,18 @@ also needs the User Guide's "Last checked against" stamp to name the current
 version, so a release is a prompt to read the guide. `--list` says what it
 checks, and CI runs it on every push.
 
+## Moving to a new Node
+
+The project requires the newest Node LTS line. Node makes an even-numbered
+release LTS every October; about a month later, move to it:
+
+1. Set `MIN_NODE` in `app/server.mjs`.
+2. Run `node scripts/check-kit-docs.mjs`. It lists every launcher, doc, script
+   and CI matrix that still names the old version; change each.
+3. Run the tests on the new Node, locally and in CI on all three systems.
+4. Say it at the top of the release's changelog entry, with how to upgrade:
+   users on the old Node will find the launcher refusing to start.
+
 ## Labels for the issue forms
 
 Issue forms can only apply labels that **already exist**. If they do not, the
