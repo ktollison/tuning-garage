@@ -1332,8 +1332,8 @@ async function logCompare(current, other) {
 // ---------- event timeline ----------
 // Where things happened in the log, one lane per kind, fixed hue per kind.
 // Click (or Enter on) a marker for every channel's value at that moment.
-const EV_COLORS = { knock: "#d03b3b", lean: "#eb6834", wbOff: "#8a6fd1", silent: "#898781", warmup: "#2a78d6", dfco: "#1baf7a", session: "#c49a00" };
-const EV_ORDER = ["knock", "lean", "wbOff", "silent", "warmup", "dfco", "session"];
+const EV_COLORS = { knock: "#d03b3b", lean: "#eb6834", pull: "#d55181", wbOff: "#8a6fd1", silent: "#898781", warmup: "#2a78d6", dfco: "#1baf7a", session: "#c49a00" };
+const EV_ORDER = ["knock", "lean", "pull", "wbOff", "silent", "warmup", "dfco", "session"];
 let LAST_TIMELINE = null;
 function timelineHtml(tl) {
   if (!tl || !tl.events?.length || !tl.durationSec) return "";
@@ -1576,6 +1576,8 @@ async function logAnalysis(rel, filters) {
         <b>These are draft readings</b> — apply them by hand in HP Tuners after you agree, one region at a time, and log again.</div>
     ` : `<div class="empty">No usable MAF-frequency bins. Either the log has no MAF Hz channel, or nothing survived filtering.</div>`}
 
+    ${pullsHtml(r.pulls, r.wideband)}
+
     ${sparkHtml(r.spark)}
 
     ${widebandHtml(r.wideband)}
@@ -1621,6 +1623,39 @@ function gridSvg(map, colorFn, fmt, enoughFn = () => true,
         <text class="val" x="${padL + c * cw + cw / 2}" y="${padT + r * chh + 16}" text-anchor="middle">${fmt(cell)}</text></g>`;
     }).join("")).join("")}
   </svg>`;
+}
+
+// Wide-open pulls: mixture, knock, spark and injector duty along the RPM climb.
+// The findings are worded once, in the analysis, and the saved report uses the
+// same text.
+const FINDING = { bad: ["⚠", "#d03b3b"], warn: ["⚠", "var(--warn)"], ok: ["✅", "inherit"], note: ["→", "inherit"] };
+function pullsHtml(p, wb) {
+  if (!p) return "";
+  const stab = c => `at ${c.t} s: ${c.sec} s, ${c.rpmFrom}–${c.rpmTo} RPM`;
+  if (!p.present) return `
+    <h3 style="margin-top:18px">Wide-open pulls</h3>
+    <div class="note"><b>None in this log</b> — ${esc(p.reason)}.${p.closest.length ? ` Closest: ${p.closest.map(c => esc(stab(c))).join("; ")}.` : ""}
+      A pull is ${esc(p.definitionText)}.</div>`;
+  const bad = "color:#d03b3b;font-weight:600", v = (x, u = "") => (x === null ? "—" : `${x}${u}`);
+  return `
+    <h3 style="margin-top:18px">Wide-open pulls <span class="note">(${p.pulls.length}${p.dropped ? `; ${p.dropped} smaller not shown` : ""})</span></h3>
+    ${wb?.setupWarnings?.length || wb?.scale?.assumedLambda || wb?.commandedScale?.assumedLambda ? `<div class="note" style="color:var(--warn)">⚠ The mixture setup is in doubt — see the warnings in the wideband section. Lean and rich below are only as good as that setup.</div>` : ""}
+    ${p.pulls.map(q => `
+      <div class="card" style="margin:10px 0${q.findings.some(f => f.level === "bad") ? ";border-color:#d03b3b" : ""}">
+        <b>Pull ${q.n}: ${q.rpmFrom}–${q.rpmTo} RPM in ${q.sec} s</b>
+        <span class="note">at ${q.t} s · throttle at least ${q.minTps} %${q.maxMapKpa !== null ? ` · manifold pressure up to ${q.maxMapKpa} kPa` : ""}${q.iatStart !== null ? ` · intake air ${q.iatStart} ${esc(p.iatUnit || "(unit not stated)")} at the start` : ""}</span>
+        ${q.findings.map(f => `<div style="margin-top:4px;color:${FINDING[f.level][1]}">${FINDING[f.level][0]} ${esc(f.text)}</div>`).join("")}
+        <table style="margin-top:8px"><tr><th>RPM</th><th>Samples</th><th>Measured λ</th><th>Commanded λ</th><th>Error (+ = lean)</th><th>Leanest λ</th><th>Knock retard</th><th>Spark</th><th>Injector duty</th></tr>
+        ${q.bands.map(b => `<tr${b.few && !b.leanSamples && !b.krNew && !b.dutyHigh ? ` class="lowdata"` : ""}>
+          <td class="num">${b.from}–${b.to}</td><td class="num">${b.n}</td>
+          <td class="num">${v(b.lambda)}</td><td class="num">${v(b.commanded)}</td>
+          <td class="num"${b.leanSamples ? ` style="${bad}"` : ""}>${b.errorPct > 0 ? "+" : ""}${v(b.errorPct, " %")}${b.leanSamples ? ` <span class="note">(${b.leanSamples} lean)</span>` : ""}</td>
+          <td class="num">${v(b.leanest)}</td>
+          <td class="num"${b.krNew ? ` style="${bad}"` : ""}>${v(b.kr, "°")}${b.kr && !b.krNew ? ` <span class="note">(recovering)</span>` : ""}</td>
+          <td class="num">${v(b.spark, "°")}</td>
+          <td class="num"${b.dutyHigh ? ` style="${bad}"` : ""}>${v(b.dutyPct, " %")}</td></tr>`).join("")}</table>
+      </div>`).join("")}
+    <div class="note">A pull is ${esc(p.definitionText)}. Knock retard and duty cycle show the highest in each band; λ and spark are averages. Faded rows have very few samples; a row with a problem is never faded. ${esc(p.note)}</div>`;
 }
 
 // Knock outranks fuelling: it is the failure mode that destroys hardware.

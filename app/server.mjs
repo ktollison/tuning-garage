@@ -32,7 +32,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.50.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.51.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");

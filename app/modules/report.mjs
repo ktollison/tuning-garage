@@ -70,6 +70,23 @@ export function logReport(r, meta = {}) {
     if (w.closedLoopCheck) out.push(`Closed-loop check: measured λ ${w.closedLoopCheck.avgMeasuredLambda} against λ ${w.closedLoopCheck.avgCommandedLambda} commanded over ${w.closedLoopCheck.samples} samples (${signed(w.closedLoopCheck.errorPct, 1)} %).`, "");
   }
 
+  const p = r.pulls;
+  if (p && !p.present) out.push("## Wide-open pulls", "",
+    `None in this log — ${p.reason}.${p.closest.length ? ` Closest: ${p.closest.map(c => `at ${c.t} s, ${c.sec} s, ${c.rpmFrom}–${c.rpmTo} RPM`).join("; ")}.` : ""} A pull is ${p.definitionText}.`, "");
+  if (p?.present) {
+    out.push("## Wide-open pulls", "");
+    if (w?.setupWarnings?.length || w?.scale?.assumedLambda || w?.commandedScale?.assumedLambda)
+      out.push("**⚠ The mixture setup is in doubt — see the warnings above. Lean and rich below are only as good as that setup.**", "");
+    for (const q of p.pulls) out.push(
+      `### Pull ${q.n}: ${q.rpmFrom}–${q.rpmTo} RPM in ${q.sec} s, at ${q.t} s`, "",
+      ...q.findings.map(f => (f.level === "bad" || f.level === "warn" ? `- **⚠ ${f.text}**` : `- ${f.text}`)), "",
+      table(["RPM", "Samples", "Measured (λ)", "Commanded (λ)", "Error (% lean +)", "Leanest (λ)", "Lean samples", "Knock retard (°)", "Spark (°)", "Injector duty (%)"],
+        q.bands.map(b => [`${b.from}–${b.to}`, b.n, b.lambda, b.commanded, signed(b.errorPct, 1), b.leanest, b.lambda === null ? null : b.leanSamples,
+          b.kr && !b.krNew ? `${b.kr} (recovering)` : b.kr, b.spark, b.dutyPct])), "");
+    if (p.dropped) out.push(`${p.dropped} smaller pull(s) not shown.`, "");
+    out.push(`A pull is ${p.definitionText}. ${p.note}`, "");
+  }
+
   const s = r.spark;
   if (s?.present) {
     out.push(`## Spark and knock${s.krChannel ? ` — ${s.krChannel}` : ""}`, "",

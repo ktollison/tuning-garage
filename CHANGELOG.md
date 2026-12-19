@@ -10,6 +10,27 @@ the public project.
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-19
+
+A report for each wide-open pull, with injector duty cycle.
+
+### Added
+
+- **Wide-open pull report.** Each pull (throttle at or above 70 % for at least
+  1.5 s while the engine climbs at least 500 RPM) gets a table per 500 RPM:
+  measured against commanded λ, leanest reading, knock retard, spark and
+  injector duty cycle, with plain-language findings above it. Duty cycle uses
+  the harder-worked bank and warns above 85 %; on lean samples it says whether
+  the injectors had time to spare. An upshift at full throttle starts a new
+  pull. A log with no pull says why and lists the closest attempts. The report
+  is on the Datalogs page, in saved reports and on the event timeline.
+
+### Fixed
+
+- `scripts/autostart-macos.sh status` and `restart` exited 1 when the app was
+  healthy. They now exit 0 when it is current, and with the version check's own
+  code when it is stale (1), not running (2) or another program has the port (3).
+
 ## [0.50.0] - 2026-12-18
 
 Wideband delay compensation, and a check that the mixture setup agrees with
@@ -638,7 +659,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.50.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.51.0...HEAD
+[0.51.0]: https://github.com/ktollison/tuning-garage/compare/v0.50.0...v0.51.0
 [0.50.0]: https://github.com/ktollison/tuning-garage/compare/v0.49.0...v0.50.0
 [0.49.0]: https://github.com/ktollison/tuning-garage/compare/v0.48.0...v0.49.0
 [0.48.0]: https://github.com/ktollison/tuning-garage/compare/v0.47.0...v0.48.0

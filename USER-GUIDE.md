@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.50.0**.*
+*Last checked against **v0.51.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -268,7 +268,20 @@ everything above it:
 
 ![Knock and wideband on a WOT pull](guide/images/wot-analysis.png)
 
-- **Knock retard** is reported first because it destroys hardware where a
+- **Wide-open pulls** come first when the log has any. A pull is throttle at or
+  above 70 % for at least 1.5 s while the engine climbs at least 500 RPM; an
+  upshift starts a new one. Each has a table per 500 RPM band: measured and
+  commanded λ, the error between them, the leanest reading, knock retard,
+  spark and injector duty cycle. If the log has no pull, the section says why
+  and lists the closest attempts.
+  **Injector duty cycle** is the share of the time the injectors are open:
+  pulse width (ms) × RPM ÷ 1200, for one injection per engine cycle. Above 85 %
+  they are close to running out. Lean with high duty points at injector
+  capacity; lean with low duty points elsewhere — fuel pressure under load, the
+  injector flow data or the airflow tables. It normally climbs with RPM, so a
+  pull that stops at 4,000 RPM says nothing about 6,000. Log injector pulse
+  width for both banks to get it.
+- **Knock retard** is reported before fuelling because it destroys hardware where a
   fuelling error only wastes fuel. Cells show the **maximum** retard, never the
   average — a 5° event inside a cell of 30 quiet samples averages to nothing and
   disappears. Retard under light throttle is flagged as possible false knock
@@ -337,8 +350,8 @@ is a cell you can go and look at.
 Three more tools sit on the same page:
 
 - **Event timeline.** A strip across the log with one lane per kind of event:
-  knock, lean of commanded, wideband off, PCM not reporting, warm-up, decel
-  fuel cut and session restarts. Click a marker to see every channel's value at
+  knock, lean of commanded, wide-open pulls, wideband off, PCM not reporting,
+  warm-up, decel fuel cut and session restarts. Click a marker to see every channel's value at
   that moment.
 - **Math channels.** Your User Math formulas, evaluated on this log. VCM Scanner
   references like `[50030.92]` resolve through the parameter IDs HP Tuners

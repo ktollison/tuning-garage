@@ -118,7 +118,10 @@ status)
   # command would abort before the hint below could print.
   vc=0
   PORT="$PORT" node "$REPO/scripts/version-check.mjs" || vc=$?
-  [ "$vc" -eq 1 ] && echo "  fix:  sh scripts/autostart-macos.sh restart"
+  if [ "$vc" -eq 1 ]; then echo "  fix:  sh scripts/autostart-macos.sh restart"; fi
+  # 0 = current; otherwise version-check's own code. A bare `[ ... ] && echo`
+  # as the last line returned 1 exactly when everything was healthy.
+  exit "$vc"
   ;;
 
 restart)

@@ -95,7 +95,7 @@ The app applies these names for you when you upload through it.
 | **Garage** | Every vehicle, its baseline status and what is flashed. Add a vehicle here |
 | **Overview** | The selected vehicle: what is in the car vs newest on disk, milestones, profile |
 | **Tunes** | Stock baseline, revisions, bin analysis, bin compare, checklist-gated "mark as flashed" |
-| **Datalogs** | Upload logs; trim, wideband, knock, VE and airflow analysis; event timeline; math channels; before/after compare; share a log with the project |
+| **Datalogs** | Upload logs; trim, wideband, knock, VE and airflow analysis; wide-open pull report with injector duty cycle; event timeline; math channels; before/after compare; share a log with the project |
 | **Sessions** | Write and read session notes |
 | **Progression** | The learning tracker |
 | **User Math** | Your formula library, with VCM Scanner Math Lab import and export |
@@ -123,7 +123,7 @@ that does arithmetic lives in `app/modules/`, one concern per file:
 | `vcmscanner.mjs` | Reads VCM Scanner channel, chart, graph, layout and math files |
 | `units.mjs` | The only place a unit conversion happens |
 | `expr.mjs` | The arithmetic compiler behind XDF scaling and math channels |
-| `loganalysis.mjs` | Datalog parsing and every analysis: trims, wideband, knock, VE, timeline |
+| `loganalysis.mjs` | Datalog parsing and every analysis: trims, wideband, knock, wide-open pulls, VE, timeline |
 | `report.mjs` | Markdown reports |
 | `scrub.mjs` | Removes VINs and locating channels from a log |
 | `submission.mjs` | Packages a log for the project and posts it |

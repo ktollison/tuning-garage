@@ -1544,6 +1544,214 @@ export function analyzeSpark(parsed, ch, channelUnits, opts = {}) {
   };
 }
 
+// ---------- wide-open pulls ----------
+// One pull at a time, per 500 RPM: mixture against commanded, knock, spark and
+// injector duty cycle side by side. The wideband section pools every enrichment
+// sample in the log; a pull is where a fuel system runs out, and it runs out at
+// the top, so the figures have to be read along the RPM climb.
+//
+// The throttle limit is 70 %, not the 80 % used elsewhere: on a real log,
+// manifold pressure was already at atmospheric by 65–70 % throttle.
+export const PULL = {
+  minTps: 70,           // % throttle that counts as wide open
+  minSec: 1.5,          // shorter is a stab, not a pull
+  minRise: 500,         // RPM it must climb
+  dropRpm: 200,         // RPM falling this far below its peak ends the pull (a shift)
+  gapSec: 1,            // no data for this long ends it
+  bandRpm: 500,
+  fewSamples: 3,        // a band with fewer rows is marked
+  dutyWarnPct: 85,      // injectors need time to close; above this they run out
+  maxPulls: 20,
+};
+
+export function analyzePulls(parsed, ch, channelUnits, opts = {}) {
+  const P = { ...PULL, ...(opts.pull || {}) };
+  const definition = { minTps: P.minTps, minSec: P.minSec, minRise: P.minRise, dropRpm: P.dropRpm };
+  const defText = `throttle at or above ${P.minTps} % for at least ${P.minSec} s while the engine climbs at least ${P.minRise} RPM`;
+  const none = (reason, extra = {}) => ({ present: false, reason, definition, definitionText: defText, closest: [], ...extra });
+  const ti = ch.time ?? parsed.timeIdx;
+  if (ti === undefined || ti < 0) return none("no time column in this log");
+  if (ch.rpm === undefined) return none("no engine speed channel in this log");
+  if (ch.tps === undefined) return none("no throttle position channel in this log");
+
+  // --- find them
+  const rows = parsed.rows;
+  const steps = [];
+  for (let i = 1; i < rows.length; i++) { const d = num(rows[i], ti) - num(rows[i - 1], ti); if (d > 0) steps.push(d); }
+  steps.sort((a, b) => a - b);
+  const gap = Math.max(P.gapSec, 3 * (steps[steps.length >> 1] || 0));   // a slow logger's own interval is not a gap
+  const breaks = parsed.resampled?.sessionBoundaries || [];
+  const found = [], stabs = [];
+  let seg = null, peakTps = null, tPrev = null;
+  const close = () => {
+    if (!seg) return;
+    const s = { ...seg, sec: seg.tPeak - seg.t0, rise: seg.peak - seg.from };
+    (s.sec >= P.minSec - 1e-6 && s.rise >= P.minRise ? found : stabs).push(s);
+    seg = null;
+  };
+  const open = (i, t, rpm) => { seg = { i0: i, iPeak: i, t0: t, tPeak: t, tLast: t, from: rpm, peak: rpm }; };
+  rows.forEach((row, i) => {
+    const t = num(row, ti), tps = num(row, ch.tps), rpm = num(row, ch.rpm);
+    if (t === null) return;
+    if (tps !== null && (peakTps === null || tps > peakTps)) peakTps = tps;
+    if (tPrev !== null && (t < tPrev || t - tPrev > gap || breaks.some(b => b > tPrev && b <= t))) close();
+    tPrev = t;
+    if (tps === null || rpm === null || tps < P.minTps) { close(); return; }
+    if (!seg) { open(i, t, rpm); return; }
+    if (rpm < seg.peak - P.dropRpm) { close(); open(i, t, rpm); return; }
+    seg.tLast = t;
+    // still falling after a shift, before the next climb: the pull starts at the bottom
+    if (rpm < seg.from && seg.peak - seg.from < P.dropRpm) open(i, t, rpm);
+    else if (rpm >= seg.peak) { seg.peak = rpm; seg.iPeak = i; seg.tPeak = t; }
+  });
+  close();
+
+  const describe = s => ({ t: +s.t0.toFixed(2), sec: +(s.tLast - s.t0).toFixed(1), rpmFrom: Math.round(s.from), rpmTo: Math.round(s.peak) });
+  const closest = stabs.sort((a, b) => b.rise - a.rise || b.sec - a.sec).slice(0, 3).map(describe);
+  if (!found.length) return none(
+    peakTps === null ? "the throttle channel has no readings"
+      : !stabs.length ? `throttle never reached ${P.minTps} % (highest ${+peakTps.toFixed(1)} %)`
+      : `${stabs.length === 1 ? "1 stretch" : `${stabs.length} stretches`} at ${P.minTps} % throttle or more, none long enough or climbing far enough`,
+    { closest, peakTps: peakTps === null ? null : +peakTps.toFixed(1) });
+
+  // --- measure them
+  const scales = opts.scales || resolveScales(parsed, ch, opts);
+  const stoichs = resolveStoichs(parsed, ch, opts);
+  const margin = opts.wotLeanMarginPct ?? 3, limit = opts.wotLeanLambda ?? 1.0;
+  const hasWb = ch.widebandAfr !== undefined, hasCmd = ch.commandedAfr !== undefined, hasKr = ch.knockRetard !== undefined;
+  const reader = hasWb ? makeWidebandReader(parsed, ch, scales.wb?.scale, stoichs.wb?.value, opts) : null;
+  const toKpa = loadToKpa(channelUnits, "map");
+  const krSign = opts.krSign ?? 1;
+  // Every live pulse-width column, so the harder-worked bank is the one shown.
+  // The unit has to be stated as ms: microseconds read as ms would be 1000×.
+  const pw = (opts.injectorPwColumns || (ch.injectorPw === undefined ? [] : [ch.injectorPw]));
+  const pwMs = pw.filter(i => detectUnit(parsed.headers[i] || "")?.unit === "ms");
+  const dutyReason = !pw.length ? "no injector pulse width channel in this log"
+    : !pwMs.length ? `“${parsed.headers[pw[0]]}” does not state its unit as ms` : null;
+  const r1 = (v, d) => (v === null || v === undefined ? null : +v.toFixed(d));
+  const RISE = 0.04, KR_MIN = opts.krThreshold ?? 0.1;
+
+  const pulls = found.slice().sort((a, b) => b.rise - a.rise).slice(0, P.maxPulls).sort((a, b) => a.t0 - b.t0).map((s, n) => {
+    const bands = new Map();
+    const tot = { rows: 0, measured: 0, compared: 0, lean: 0, worst: null, kr: null, duty: null, dutyAtLean: null,
+                  richAt: null, cmdSeen: 0, mapMax: null, tpsMin: null, iat: null, krSeen: 0 };
+    // retard already decaying when the pull began is not knock in this pull
+    let prevKr = 0;
+    for (let k = s.i0 - 1; hasKr && k >= 0 && k > s.i0 - 20; k--) { const v = num(rows[k], ch.knockRetard); if (v !== null) { prevKr = v * krSign; break; } }
+    for (let i = s.i0; i <= s.iPeak; i++) {
+      const row = rows[i], rpm = num(row, ch.rpm), t = num(row, ti);
+      if (rpm === null || t === null) continue;
+      const from = Math.floor(rpm / P.bandRpm) * P.bandRpm;
+      if (!bands.has(from)) bands.set(from, { from, n: 0, wbN: 0, wbSum: 0, pairN: 0, pairWb: 0, pairCmd: 0, cmdN: 0, cmdSum: 0, worst: null, lean: 0,
+                                              kr: null, krNew: null, adv: 0, advN: 0, duty: null });
+      const b = bands.get(from);
+      b.n++; tot.rows++;
+      const tps = num(row, ch.tps), iat = num(row, ch.iat);
+      let map = num(row, ch.map);
+      if (map !== null && toKpa) map = toKpa(map); else map = null;
+      if (map !== null && (tot.mapMax === null || map > tot.mapMax)) tot.mapMax = map;
+      if (tot.tpsMin === null || tps < tot.tpsMin) tot.tpsMin = tps;
+      if (tot.iat === null && iat !== null) tot.iat = iat;
+
+      let duty = null;
+      for (const c of pwMs) {
+        const ms = num(row, c);
+        if (ms === null || ms < 0) continue;
+        const d = ms * rpm / 1200;          // one injection per two revolutions: 120,000 ÷ RPM ms
+        if (duty === null || d > duty) duty = d;
+        if (!tot.duty || d > tot.duty.pct) tot.duty = { pct: d, rpm, ms, channel: parsed.headers[c] };
+      }
+      if (duty !== null && (b.duty === null || duty > b.duty)) b.duty = duty;
+
+      const cmd = hasCmd ? toLambda(num(row, ch.commandedAfr), scales.cmd?.scale, stoichs.pcm?.value) : null;
+      if (cmd !== null) { b.cmdN++; b.cmdSum += cmd; tot.cmdSeen++; if (tot.richAt === null && cmd < 0.98) tot.richAt = t; }
+      const wb = reader ? reader.read(row) : null;
+      if (wb !== null) {
+        b.wbN++; b.wbSum += wb; tot.measured++;
+        if (cmd !== null) { b.pairN++; b.pairWb += wb; b.pairCmd += cmd; tot.compared++; }
+        if (b.worst === null || wb > b.worst) b.worst = wb;
+        // the same two tests as the wideband section
+        if (wb > limit || (cmd !== null && wb > cmd * (1 + margin / 100))) {
+          b.lean++; tot.lean++;
+          if (duty !== null && (tot.dutyAtLean === null || duty > tot.dutyAtLean)) tot.dutyAtLean = duty;
+          const by = cmd !== null ? wb / cmd : wb;
+          if (!tot.worst || by > tot.worst.by) tot.worst = { by, lambda: r1(wb, 3), commanded: r1(cmd, 3), rpm: Math.round(rpm) };
+        }
+      }
+      const krRaw = hasKr ? num(row, ch.knockRetard) : null;
+      if (krRaw !== null) {
+        const kr = krRaw * krSign;
+        tot.krSeen++;
+        if (b.kr === null || kr > b.kr) b.kr = Math.max(0, kr);
+        // only a RISE is knock; retard then decays through the bands above it
+        if (kr >= KR_MIN && kr > prevKr + RISE) {
+          if (b.krNew === null || kr > b.krNew) b.krNew = kr;
+          if (!tot.kr || kr > tot.kr.deg) tot.kr = { deg: r1(kr, 2), rpm: Math.round(rpm) };
+        }
+        prevKr = kr;
+      }
+      const adv = num(row, ch.spark);
+      if (adv !== null) { b.adv += adv; b.advN++; }
+    }
+    const dutyPct = tot.duty ? r1(tot.duty.pct, 1) : null;
+    const sec = r1(s.sec, 1);
+    const findings = [];
+    const add = (level, text) => findings.push({ level, text });
+    const D = P.dutyWarnPct;
+
+    if (!hasKr || !tot.krSeen) add("warn", "Knock was not logged, so nothing here shows whether this pull knocked.");
+    else if (tot.kr) add("bad", `Knock: retard rose to ${tot.kr.deg}° at ${tot.kr.rpm} RPM. Resolve this before anything else.`);
+    else add("ok", "No new knock retard.");
+
+    if (tot.lean) add("bad", `Lean: ${tot.lean} of ${tot.measured} samples more than ${margin} % leaner than commanded, or leaner than λ ${limit}. Worst λ ${tot.worst.lambda}${tot.worst.commanded !== null ? ` against λ ${tot.worst.commanded} commanded` : ""} at ${tot.worst.rpm} RPM.`);
+    else if (!tot.measured) add("warn", `Mixture NOT checked: ${hasWb ? "the wideband gave no usable reading during this pull" : "no wideband in this log"}.`);
+    else if (!tot.compared) add("warn", `Mixture NOT checked against commanded: no usable commanded mixture. No sample was leaner than λ ${limit}, which does not show the engine is on target.`);
+    else add("ok", `No sample ran more than ${margin} % leaner than commanded (${tot.compared} of ${tot.rows} compared).`);
+
+    if (tot.cmdSeen && tot.richAt === null) add("warn", "The PCM never commanded a rich mixture during this pull. Check the power-enrichment enable settings.");
+    else if (tot.richAt !== null && tot.richAt - s.t0 >= 0.5) add("warn", `The PCM commanded rich only ${r1(tot.richAt - s.t0, 1)} s into the pull.`);
+
+    if (dutyPct === null) add("warn", `Injector duty cycle not available: ${dutyReason || "no pulse width readings during this pull"}.`);
+    else {
+      const at = `${dutyPct} % at ${Math.round(tot.duty.rpm)} RPM (${r1(tot.duty.ms, 2)} ms, “${tot.duty.channel}”)`;
+      if (tot.duty.pct >= 100) add("bad", `Injector duty cycle reached ${at}. At 100 % the injectors never close and cannot deliver more fuel.`);
+      else if (tot.duty.pct > D) add("bad", `Injector duty cycle reached ${at}, above the ${D} % limit. The injectors are close to running out.`);
+      else add("ok", `Injector duty cycle peaked at ${at}, under the ${D} % limit. It normally climbs with RPM, so this says nothing about higher RPM than the pull reached.`);
+      if (tot.lean && tot.dutyAtLean !== null) add("note", tot.dutyAtLean > D
+        ? `Duty cycle reached ${r1(tot.dutyAtLean, 1)} % on the lean samples, so too little injector is a likely cause.`
+        : `Duty cycle was no more than ${r1(tot.dutyAtLean, 1)} % on the lean samples, so the injectors had time to spare there. Look at fuel pressure under load, the injector flow data and the airflow tables.`);
+    }
+
+    return {
+      n: n + 1, t: r1(s.t0, 2), tEnd: r1(s.tPeak, 2), sec,
+      rpmFrom: Math.round(s.from), rpmTo: Math.round(s.peak), samples: tot.rows,
+      minTps: r1(tot.tpsMin, 1), maxMapKpa: r1(tot.mapMax, 1), iatStart: r1(tot.iat, 1),
+      lean: tot.lean, measured: tot.measured, compared: tot.compared, worst: tot.worst && { lambda: tot.worst.lambda, commanded: tot.worst.commanded, rpm: tot.worst.rpm },
+      knock: tot.kr, peakDutyPct: dutyPct, peakDutyRpm: tot.duty ? Math.round(tot.duty.rpm) : null, dutyHigh: tot.duty ? tot.duty.pct > D : null,
+      findings,
+      bands: [...bands.values()].sort((a, b) => a.from - b.from).map(b => ({
+        from: b.from, to: b.from + P.bandRpm, n: b.n, few: b.n < P.fewSamples,
+        lambda: b.wbN ? r1(b.wbSum / b.wbN, 3) : null,
+        commanded: b.cmdN ? r1(b.cmdSum / b.cmdN, 3) : null,
+        // paired rows only, as in the wideband section
+        errorPct: b.pairN ? r1((b.pairWb / b.pairCmd - 1) * 100, 1) : null,
+        leanest: r1(b.worst, 3), leanSamples: b.lean,
+        kr: r1(b.kr, 2), krNew: r1(b.krNew, 2),
+        spark: b.advN ? r1(b.adv / b.advN, 1) : null,
+        dutyPct: r1(b.duty, 1), dutyHigh: b.duty === null ? null : b.duty > D,
+      })),
+    };
+  });
+
+  return {
+    present: true, pulls, dropped: found.length - pulls.length, stabs: stabs.length, closest,
+    definition, definitionText: defText, dutyWarnPct: P.dutyWarnPct, dutyReason,
+    iatUnit: channelUnits.iat?.unit ?? null,
+    units: { mixture: "λ", error: "% leaner than commanded (positive = lean)", kr: "° crank", spark: "° crank", duty: "%", rpm: "RPM", map: "kPa" },
+    note: "Duty cycle = pulse width (ms) × RPM ÷ 1200, which assumes a four-stroke with one injection per cycle (sequential). It is the highest in each band, from the harder-worked bank, using pulse width as logged: if that channel leaves out the injector's opening time, the true figure is higher. Draft readings.",
+  };
+}
+
 // ---------- which column plays which role ----------
 // Roles were assigned by column order alone, which picked a channel because of
 // where it sat rather than what it was. Two consequences that could hide
@@ -1768,8 +1976,12 @@ export function analyze(text, rawOpts = {}) {
     filtered.warnings.push(`“${loopCheck.channel}” had ${loopCheck.unreadable} value(s) that are not a recognised fuel system state (${loopCheck.unreadableValues.map(v => `“${v}”`).join(", ")}); those rows were treated as unknown loop state.`);
   const spark = analyzeSpark(parsed, ch, channelUnits, ctx);
   if (spark.krSignNote) filtered.warnings.push(`“${spark.krChannel}” ${spark.krSignNote}`);
+  // both banks' pulse widths, unless the caller named the column
+  const injectorPwColumns = opts.channels && "injectorPw" in opts.channels ? (ch.injectorPw === undefined ? [] : [ch.injectorPw])
+    : rankPool("injectorPw", candidates.injectorPw || [], parsed, taken).pool.filter(hasDataFor("injectorPw"));
+  const pulls = analyzePulls(parsed, ch, channelUnits, { ...ctx, krSign: spark.krSign, injectorPwColumns });
   const yRole = ch.map !== undefined ? "map" : "load";
-  const timeline = buildEvents(full, parsed, ch, channelUnits, { silence, spark, wideband, scales, opts: ctx });
+  const timeline = buildEvents(full, parsed, ch, channelUnits, { silence, spark, wideband, pulls, scales, opts: ctx });
   const math = opts.formulas ? mathChannels(parsed, ch, channelUnits, opts.formulas,
     { scales, stoichs: resolveStoichs(parsed, ch, opts), widebandDelayMs: ctx.widebandDelayMs, setup: wideband.setupWarnings || setup }) : null;
   return {
@@ -1815,6 +2027,7 @@ export function analyze(text, rawOpts = {}) {
     },
     wideband,
     spark,
+    pulls,
     airModels: analyzeAirModels(parsed, ch, channelUnits, opts),
     ve: analyzeVE(parsed, ch, channelUnits, ctx),
     scales,
@@ -2015,6 +2228,7 @@ export function analyzeVE(parsed, ch, channelUnits, opts = {}) {
 export const EVENT_TYPES = {
   knock:   { label: "Knock retard",                   short: "Knock",        severity: 3 },
   lean:    { label: "Lean of commanded (enrichment)", short: "Lean",         severity: 3 },
+  pull:    { label: "Wide-open pull",                 short: "Pull",         severity: 0 },
   silent:  { label: "PCM not reporting",              short: "PCM silent",   severity: 1 },
   warmup:  { label: "Warm-up / O2 sensors not ready", short: "Warm-up",      severity: 1 },
   dfco:    { label: "Decel fuel cut",                 short: "Decel cut",    severity: 0 },
@@ -2023,7 +2237,7 @@ export const EVENT_TYPES = {
 };
 const MAX_EVENTS = 150;
 
-export function buildEvents(full, parsed, ch, channelUnits, { silence, spark, wideband, scales, opts = {} } = {}) {
+export function buildEvents(full, parsed, ch, channelUnits, { silence, spark, wideband, pulls, scales, opts = {} } = {}) {
   const ti = ch.time ?? parsed.timeIdx;
   if (ti === undefined || ti < 0) return { events: [], types: EVENT_TYPES, durationSec: null };
   const times = parsed.rows.map(r => num(r, ti));
@@ -2052,6 +2266,8 @@ export function buildEvents(full, parsed, ch, channelUnits, { silence, spark, wi
   for (const r of wideband?.leanRuns || [])
     out.push(ev("lean", r.t, r.tEnd > r.t ? r.tEnd : null, `λ ${r.worstLambda}${r.commanded != null ? ` against λ ${r.commanded} commanded` : ""} at ${Math.round(r.rpm)} RPM, ${r.samples} sample(s)`,
       r.commanded ? r.worstLambda / r.commanded : r.worstLambda));
+  for (const p of pulls?.pulls || [])
+    out.push(ev("pull", p.t, p.tEnd, `pull ${p.n}: ${p.rpmFrom}–${p.rpmTo} RPM in ${p.sec} s`, p.rpmTo - p.rpmFrom));
   for (const r of wideband?.sensorInvalid?.runs || [])
     out.push(ev("wbOff", r.t, r.tEnd > r.t ? r.tEnd : null, "readings richer than λ 0.60 — the controller, not the engine", r.tEnd - r.t));
 
