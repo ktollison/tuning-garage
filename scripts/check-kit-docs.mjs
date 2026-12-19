@@ -12,7 +12,9 @@
 // only things with an objectively right answer, so it can be a hard CI gate
 // without ever needing a judgement call. It does NOT check that prose is
 // accurate — no script can. It catches the drift that is mechanically
-// detectable and leaves the rest to review.
+// detectable and leaves the rest to review. The limits the guide quotes are
+// part of that: app/modules/explain.mjs (DOC_FACTS) ties each sentence to the
+// constant the code uses.
 //
 // It runs against the starter kit as shipped (the private CI runs it on the
 // export, so a doc that points at a file the kit does not contain fails before
@@ -22,6 +24,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,7 +42,8 @@ const ROOTS = "app|scripts|reference|templates|data|definitions|vcm-scanner|vehi
 
 const semver = v => String(v).split(".").map(Number);
 const cmp = (a, b) => { const x = semver(a), y = semver(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
-const slugOf = h => h.trim().toLowerCase().replace(/[^\w\s-]/g, "").replace(/\s+/g, "-");
+// GitHub's rule: one hyphen per space, so "Step 7 — Read" is step-7--read
+const slugOf = h => h.trim().toLowerCase().replace(/[^\w\s-]/g, "").replace(/\s/g, "-");
 
 function load(root) {
   const read = p => fs.readFileSync(path.join(root, p), "utf8").replace(/\r\n/g, "\n");
@@ -57,6 +61,22 @@ function load(root) {
   const docs = files.filter(f => f.endsWith(".md") && !/^(vehicles|templates|definitions)\//.test(f) && f !== "PROGRESSION.md");
   return { root, read, exists, files, docs };
 }
+
+// The kit's own explanations, read in a separate process: that keeps this check
+// synchronous, and always reads the kit being checked rather than a cached copy.
+function explanations(root) {
+  const url = pathToFileURL(path.join(root, "app/modules/explain.mjs")).href;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const m = await import(${JSON.stringify(url)});
+     console.log(JSON.stringify({ sections: m.EXPLAIN, checks: m.SAFETY_CHECKS, facts: m.DOC_FACTS }));`], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`app/modules/explain.mjs does not load: ${(r.stderr || String(r.error)).trim().split("\n").find(l => /Error/.test(l)) || "no reason given"}`);
+  const m = JSON.parse(r.stdout);
+  for (const k of ["sections", "checks", "facts"]) if (!m[k]) throw new Error(`app/modules/explain.mjs exports no ${k}`);
+  return m;
+}
+// A paragraph, one list item or one table row, with its line breaks folded
+const blocksOf = md => md.split(/\n\s*\n|\n(?=\s*[-*] |\|)/).map(b => b.replace(/\s+/g, " ").trim()).filter(Boolean);
+const safetySectionOf = guide => guide.match(/^### The safety checks[\s\S]*?(?=^#{2,3} |(?![\s\S]))/m)?.[0] || "";
 
 const problemsOf = fn => ctx => { const out = []; fn(ctx, m => out.push(m)); return out; };
 
@@ -203,6 +223,55 @@ export const CHECKS = [
         const versions = [...read(w).matchAll(/node-version:\s*\[([^\]]+)\]/g)].flatMap(m => m[1].split(",").map(x => Number(x.replace(/["'\s]/g, ""))));
         if (!versions.length) fail(`${w} does not set a node-version matrix`);
         else if (Math.min(...versions) !== min) fail(`${w} tests Node ${Math.min(...versions)} at the lowest, but MIN_NODE is ${min}`);
+      }
+    }) },
+
+  { id: "explained", title: "every safety check and every report section is explained, on screen and in the guide",
+    run: problemsOf(({ root, read }, fail) => {
+      const { sections, checks } = explanations(root);
+      const guide = read("USER-GUIDE.md"), safety = safetySectionOf(guide), flat = guide.replace(/\s+/g, " ").toLowerCase();
+      if (!safety) fail("USER-GUIDE.md has no \"### The safety checks\" section");
+      for (const c of checks) {
+        if (!c.title || !c.asks) fail(`the safety check "${c.id}" has no ${c.title ? "\"asks\" line saying what it asks" : "title"} (SAFETY_CHECKS)`);
+        if (c.title && safety && !safety.includes(`**${c.title}**`)) fail(`USER-GUIDE.md's safety section does not explain "${c.title}"`);
+      }
+      for (const [, t] of safety.matchAll(/^\| \*\*([^*]+)\*\* \|/gm))
+        if (!checks.some(c => c.title === t)) fail(`USER-GUIDE.md explains a safety check "${t}" that the app does not have`);
+      for (const [id, e] of Object.entries(sections)) {
+        for (const k of ["title", "line", "read", "next"]) if (!e[k]?.length) fail(`the explanation of "${id}" has no "${k}" (app/modules/explain.mjs)`);
+        if (e.title && !flat.includes(e.title.toLowerCase())) fail(`USER-GUIDE.md never mentions "${e.title}", a section the reports have`);
+      }
+      const page = read("app/public/index.html"), report = read("app/modules/report.mjs");
+      const onPage = new Set([...page.matchAll(/\blearn\("(\w+)"\)/g)].map(m => m[1]));
+      const inReport = new Set([...report.matchAll(/\b(?:open|section)\("(\w+)"|finish\(out, \["(\w+)"\]/g)].map(m => m[1] || m[2]));
+      for (const [where, used] of [["app/public/index.html", onPage], ["app/modules/report.mjs", inReport]])
+        for (const id of used) if (!sections[id]) fail(`${where} shows an explanation "${id}" that app/modules/explain.mjs does not have`);
+      for (const id of Object.keys(sections)) {
+        if (!inReport.has(id)) fail(`no report explains "${id}", though app/modules/explain.mjs has the text`);
+        if (!onPage.has(id) && sections[id].reportOnly !== true) fail(`the page never explains "${id}" (no learn("${id}")); mark it reportOnly if it has no place there`);
+      }
+    }) },
+
+  { id: "limits", title: "every limit the User Guide quotes is the one the code uses",
+    run: problemsOf(({ root, read, exists }, fail) => {
+      const { checks, facts } = explanations(root);
+      const said = new Map();
+      for (const f of facts) {
+        if (!exists(f.doc)) { fail(`DOC_FACTS names ${f.doc}, which is not in the kit`); continue; }
+        const found = blocksOf(read(f.doc)).filter(b => b.includes(f.near));
+        if (found.length !== 1) { fail(`${f.doc} has ${found.length || "no"} passage${found.length === 1 ? "" : "s"} containing "${f.near}"; DOC_FACTS needs exactly one to check`); continue; }
+        // whole numbers only: "5 %" must not be satisfied by "15 %"
+        for (const v of f.says) if (!new RegExp(`(^|[^\\d.])${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\d]|\\.\\d)`).test(found[0]))
+          fail(`${f.doc}, "${f.near}…" does not say ${v}, which is what the code uses`);
+        said.set(f.near, [...(said.get(f.near) || []), ...f.says]);
+      }
+      // …and no limit in the safety table without a constant behind it
+      for (const row of safetySectionOf(read("USER-GUIDE.md")).split("\n").filter(l => /^\| \*\*/.test(l))) {
+        const [, name, when] = row.split("|").map(x => x.trim());
+        if (!checks.some(c => `**${c.title}**` === name)) continue;
+        for (const [q] of when.matchAll(/λ \d[\d.]*\d|\d[\d.]*(?: (?:%|s|V|kPa)(?![\w])| or more)/g))
+          if (!(said.get(name) || []).some(v => v === q || (/^λ/.test(q) && Number(v.slice(2)) === Number(q.slice(2)))))
+            fail(`USER-GUIDE.md's ${name} row quotes "${q}", which no DOC_FACTS entry ties to the code`);
       }
     }) },
 

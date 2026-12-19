@@ -50,7 +50,7 @@ console.log("— a scale that runs backwards —");
   t(!kinds(fixed).length && fixed.wideband.leanWotSamples === fixed.wideband.wotSamples, "setting the commanded scale clears the warning and shows the lean engine");
   t(/⚠.*SWAPPED/.test(logReport(r)), "the saved report carries it too");
   const c = compareAnalyses(r, analyze(log({})));
-  t(c.warnings.some(w => /^Log A:.*SWAPPED/.test(w)), "and so does a before/after comparison");
+  t(c.warnings.some(w => /^Before:.*SWAPPED/.test(w)), "and so does a before/after comparison");
   const m = analyze(log({ cmdOut: inv, err: lean10 }), { formulas: [{ id: "e", name: "e", expression: "WB_LAMBDA - Commanded_LAMBDA", platform: "any" }] }).math.computed[0];
   t(m.directionWarning && m.caveats.some(x => /SWAPPED/.test(x)), "and a formula built on the same column");
 }

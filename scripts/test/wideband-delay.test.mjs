@@ -59,9 +59,9 @@ console.log("— applying it —");
 }
 {
   const d = analyze(log(0.3), { widebandDelayMs: 250 }).wideband.delay;
-  t(d.manual && d.ms === 250 && /set manually/.test(d.summary), "a delay set by hand is used as given and labelled so");
+  t(d.manual && d.ms === 250 && /set by hand/.test(d.summary), "a delay set by hand is used as given and labelled so");
   const z = analyze(log(0.3), { widebandDelayMs: 0 }).wideband.delay;
-  t(z.manual && z.applied === 0 && /turned off/.test(z.summary), "0 turns compensation off");
+  t(z.manual && z.applied === 0 && /compensation is off/.test(z.summary), "0 turns compensation off");
 }
 
 console.log("— when it cannot be measured —");

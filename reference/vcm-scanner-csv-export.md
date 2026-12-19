@@ -24,10 +24,19 @@ A starting point, not gospel — build a layout per goal and save it.
 **Fuelling / MAF calibration**
 - Engine speed (RPM), MAF frequency (Hz), MAF airflow (g/s)
 - STFT and LTFT, both banks (%)
-- Commanded AFR, O2 sensor voltages (mV)
-- Closed-loop status, PE (power enrichment) active flag
+- **Equivalence Ratio Commanded** (λ): without it, lean is only caught once the
+  mixture passes λ 1.0, which is far too late at full load
+- Wideband (λ or AFR), and both wideband channels if you have one per bank
+- Upstream O2 sensor voltages, B1S1 and B2S1 (V or mV)
+- Fuel System #1 Status (closed or open loop), PE (power enrichment) flag if
+  your PCM has one
 - IAT and ECT (°F) — needed to filter for warmed-up, steady-state data
-- Throttle position (%), vehicle speed (MPH)
+- Throttle position (%), manifold pressure (kPa or psi), vehicle speed (MPH)
+
+**Fuel supply** (for pulls)
+- Injector pulse width, both banks (ms): gives injector duty cycle
+- Fuel pressure, if you have a sensor wired in (psi or kPa)
+- Module voltage (V)
 
 **Spark / knock**
 - Knock retard (°), spark advance (°), cylinder airmass, MAP (kPa)
@@ -36,6 +45,10 @@ A starting point, not gospel — build a layout per goal and save it.
 **Why the context channels matter:** trim analysis is only valid warmed up, in
 closed loop, out of PE, at steady state. Without ECT/IAT/PE in the log you
 cannot filter for that, and any correction you derive is contaminated.
+
+A missing channel also switches off the safety checks that need it. The analysis
+lists those as "could not check"; what each one needs is in the
+[User Guide](../USER-GUIDE.md#the-safety-checks).
 
 ## Naming and check-in
 
@@ -51,10 +64,14 @@ can share a description.
 
 ## What the app does with the CSV
 
-The Datalogs tab's **summary** link parses the header row and every numeric
-column, reporting rows, duration, and per-channel min / average / max. That's
-a sanity check — did I actually capture what I thought? — not analysis. For
-real work use VCM Scanner's histograms or MegaLogViewer HD.
+Two links beside the file on the Datalogs tab:
+
+- **summary** lists every numeric channel with its min, average and max, plus
+  rows and duration. Use it to check you captured what you meant to.
+- **analyze trims** runs the full analysis: safety checks, fuel trims,
+  wide-open pulls, knock, wideband, airflow models, VE, timeline and math
+  channels. The [User Guide](../USER-GUIDE.md#step-7--read-the-analysis) walks
+  through it.
 
 ## The exported file is not a plain CSV
 
@@ -91,8 +108,9 @@ Consequences worth remembering:
 
 - The channel name contains no "AFR", "UEGO", "lambda" or "wideband". Anything
   searching for those words will not find your wideband.
-- **It carries no declared unit**, so the scale has to be inferred from the
-  magnitude of the values. Confirm whether yours reports AFR or λ.
+- **It may carry no declared unit** (one export here had none, another said λ).
+  The app then works out the scale from the log and shows why. Confirm whether
+  yours reports AFR or λ.
 - A CAN-style wideband channel (for example `a CAN wideband controller (30-03XX) WB EQ
   Ratio 1`) can sit in the same layout and log **nothing at all** while the
   analog one works. Having several wideband channels configured with only one

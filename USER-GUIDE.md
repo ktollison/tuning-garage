@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.51.0**.*
+*Last checked against **v0.52.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -205,9 +205,17 @@ Click **analyze trims**.
 ![Trim analysis](guide/images/trim-analysis.png)
 
 Read it top to bottom, because it's ordered by how much it should change your
-mind:
+mind. Every section opens with one line saying what it is. **How to read this**
+under it has the detail: what the numbers mean, and what to do next. The
+glossary at the bottom covers the terms. A saved report carries the same text
+at its end, under "How to read this report", with only the terms it uses.
 
-**Data quality first.** How many rows survived filtering, and what was thrown
+**Safety checks first.** A box at the top lists everything that could mean a
+lean engine, or a log that cannot show one. If it says anything, deal with that
+before reading further. Each check is explained in
+[The safety checks](#the-safety-checks) below.
+
+**Then data quality.** How many rows survived filtering, and what was thrown
 away. Trims only mean something warmed up, in closed loop, off power enrichment
 and at steady state; everything else is noise that produces confident, wrong
 corrections. If most of your log was rejected, that's the finding — go capture
@@ -251,24 +259,24 @@ assume λ, with a warning that every figure inverts if that's wrong.
 
 - **Rows the PCM never sent.** A logger can keep writing after the key goes
   off. Rows with module voltage below 8 V, or with every channel unchanged for
-  30 s or more, are dropped. The "Filtered out" table shows them as "PCM not
+  30 s or more, are dropped. The "Left out" table shows them as "PCM not
   reporting".
 - **Wideband readings richer than λ 0.60,** and the 2 s after each stretch. No
   running engine sits there; it is the controller switched off or still heating
   (an AEM on the ProLink analog input reads 7.31 AFR with no power). A reading
   pegged lean is kept, because that may be the engine.
 
-**Then fuel trims by MAF frequency**, with sample counts. Positive trim means
+**Then fuel trim by MAF frequency**, with sample counts. Positive trim means
 the PCM is adding fuel, so the MAF table reads low there and that cell should go
 up by that percentage. Bins with too few samples are greyed out and excluded
 from the suggestion.
 
-**Then knock and wideband** — and if either has something to say, it outranks
-everything above it:
+**Then pulls, knock and wideband** — and if any of them has something to say, it
+outranks the trims above it:
 
 ![Knock and wideband on a WOT pull](guide/images/wot-analysis.png)
 
-- **Wide-open pulls** come first when the log has any. A pull is throttle at or
+- **Wide-open pulls.** A pull is throttle at or
   above 70 % for at least 1.5 s while the engine climbs at least 500 RPM; an
   upshift starts a new one. Each has a table per 500 RPM band: measured and
   commanded λ, the error between them, the leanest reading, knock retard,
@@ -281,8 +289,8 @@ everything above it:
   injector flow data or the airflow tables. It normally climbs with RPM, so a
   pull that stops at 4,000 RPM says nothing about 6,000. Log injector pulse
   width for both banks to get it.
-- **Knock retard** is reported before fuelling because it destroys hardware where a
-  fuelling error only wastes fuel. Cells show the **maximum** retard, never the
+- **Spark and knock** comes before the wideband section, because knock breaks
+  pistons. Cells show the **maximum** retard, never the
   average — a 5° event inside a cell of 30 quiet samples averages to nothing and
   disappears. Retard under light throttle is flagged as possible false knock
   (the sensor hearing the road); retard at high load is real until proven
@@ -291,13 +299,20 @@ everything above it:
   wide-open throttle. Lean is judged against **what the PCM commanded** — a
   warning fires more than 3% leaner than asked, with λ 1.0 as a backstop — so
   λ 0.95 when 0.85 was commanded is caught even though it is richer than
-  stoichiometric. Enrichment counts whether or not the throttle reached 80%.
+  stoichiometric. Enrichment counts whether or not the throttle reached 80%:
+  the power-enrichment flag, throttle at 80% or more, or the PCM commanding rich
+  once warm. A flag or loop status that contradicts the commanded mixture is
+  overruled, with a warning. Rows with the engine not turning (below 400 RPM)
+  are left out, because the sensor is reading air.
   Lean at high load is a stop-and-investigate: check fuel supply and injector
   capacity before adding any timing.
 - **Two stoichiometric ratios**, shown at the top of the wideband section. Your
   wideband's AFR is lambda × the stoich its controller displays (14.7 on most,
   whatever fuel you run); the PCM's commanded AFR is lambda × the PCM's own
-  stoich, which the app derives from the log. If your wideband is set to display
+  stoich, which the app derives from the log: commanded AFR ÷ commanded λ when
+  both are logged, otherwise the commanded AFR it holds in cruise. If it cannot
+  tell cruise from a pull it says so instead of guessing; type the PCM stoich
+  then. If your wideband is set to display
   another fuel, change "Wideband displays AFR at" — not the fuel setting, which
   only changes how AFR is shown.
 - **Wideband delay.** The exhaust takes time to reach the sensor, so a
@@ -325,6 +340,10 @@ everything above it:
   but the wideband disagrees, which means the O2s or the commanded table are
   suspect and the corrections above shouldn't be trusted yet.
 
+**Units read from the log** lists every channel with the unit it was read in. It
+is worth a glance on the first log from a new setup: a wrong unit gives
+confident, wrong numbers everywhere.
+
 Three more sections appear when the log supports them. All are binned on
 **RPM × kPa** — the axes GM indexes the VE and spark tables on — so a cell here
 is a cell you can go and look at.
@@ -351,23 +370,86 @@ Three more tools sit on the same page:
 
 - **Event timeline.** A strip across the log with one lane per kind of event:
   knock, lean of commanded, wide-open pulls, wideband off, PCM not reporting,
-  warm-up, decel fuel cut and session restarts. Click a marker to see every channel's value at
-  that moment.
+  warm-up, decel fuel cut and session restarts. Click a marker to see every
+  channel's value at that moment.
 - **Math channels.** Your User Math formulas, evaluated on this log. VCM Scanner
   references like `[50030.92]` resolve through the parameter IDs HP Tuners
   writes into its CSV; names like `RPM` or `LTFT` resolve to the channels the
   analysis found. AFR inputs (`WB_AFR`, `Commanded_AFR`) are put on one stoich
   before they are compared. A formula whose inputs the log lacks is listed with
   the reason, never computed from zeros.
-- **Compare with another log.** Pick another CSV of the same vehicle for a
-  before/after view: trim per MAF bin, enrichment error per RPM band and knock,
+- **Before and after.** Under "Compare with another log", pick another CSV of
+  the same vehicle: trim per MAF bin, enrichment error per RPM band and knock,
   side by side with the change. The older revision is "before". Only conditions
-  both logs covered are compared; the rest is shown and labelled.
+  both logs covered are compared; the rest is shown and labelled. Lean sample
+  counts are shown for both, and any safety check that fired on either log is
+  named at the top.
+
+Scales, stoich, wideband delay and the lean limits belong to the log you set
+them on. Opening another log puts them back to automatic, so a setting that was
+right for one log cannot swap lean and rich on the next.
 
 **Export** any analysis or comparison: *Save to repo* writes a Markdown report
 into `vehicles/<vehicle>/reports/`, versioned like everything else; *Download
 .md* gives you the file; *Print / PDF* opens a print view where your browser's
 "Save as PDF" makes the PDF.
+
+### The safety checks
+
+These run on every log and appear at the top of the analysis, in the saved
+report and in the comparison. Each ends one of four ways:
+
+- **Alert** (red): evidence of a lean engine, or of something that makes one.
+- **Warning** (amber): the log cannot be trusted to show lean, or a lesser sign.
+- **Clear**: the check ran and found nothing in this log. That is not proof the
+  engine is safe.
+- **Could not check**: a channel or condition was missing, and it says which.
+  This is never counted as clear.
+
+While one of these puts the mixture in doubt, the "no lean samples" lines lose
+their check mark and point back here.
+
+**Is the engine lean?**
+
+| Check | Fires when | What to do |
+|---|---|---|
+| **Lean in enrichment** | Any enrichment sample is more than 3 % leaner than commanded, or leaner than λ 1.0 | Stop. Check fuel pressure under load, injector capacity and the airflow tables before adding timing |
+| **Lean at high load outside enrichment** | 3 or more samples at 90 kPa or above (or wide-open throttle) are lean while the PCM is not enriching | Find out why enrichment did not start: throttle and load thresholds, delay |
+| **Narrowband O2 lean under load** | An upstream O2 sensor stays below 0.45 V for 0.2 s or more in loaded enrichment, starting 0.3 s in. An alert from 1 s | Needs no wideband. Just after the throttle opens, look at transient fuelling; if it lasts, fuel delivery or a misfire |
+| **Second wideband reading lean** | Another live wideband has 3 or more lean enrichment samples. The sections below use only the first | Treat that bank as lean |
+| **One bank leaner than the other** | Trims for the two banks differ by 8 % or more in one MAF range. The trim table averages the banks, which hides it | Check that bank's injectors, O2 sensor and exhaust leaks |
+| **Large positive fuel trims** | Average trim in a MAF range is +10 % or more. An alert from 20 % | The engine is that lean without correction. Look for an air leak, weak fuel delivery or a low MAF table |
+
+**Is something about to make it lean?**
+
+| Check | Fires when | What to do |
+|---|---|---|
+| **PCM commanding too lean at full load** | The PCM asks for leaner than λ 0.95 at full load for 1 s or more. An engine that matches that command still counts | Check the power-enrichment table and what enables it |
+| **MAF suggestion would lean out enrichment** | Trims suggest taking out 1 % fuel or more in a MAF range where enrichment measured lean. The suggestion is blocked and left out of the copied table | Do not apply it. Fix the enrichment error first |
+| **Injector duty cycle too high** | Above 85 % on 3 or more samples, in a pull or not | Larger injectors or less load; at 100 % no more fuel is available |
+| **Fuel pressure falling under load** | Pressure under load is 10 % or more below cruise. Not judged on direct-injection rails, whose pressure varies by design | Check pump, filter, wiring voltage and regulator |
+
+**Would this log show it?**
+
+| Check | Fires when | What to do |
+|---|---|---|
+| **Enrichment with no mixture reading** | There is no wideband or no commanded mixture, or fewer than 80 % of enrichment samples have both | Fix the sensor or add the channel, then log again |
+| **Wideband not moving** | Exactly the same reading for 10 s or more while engine speed changes | Check the sensor, controller and wiring. Ignore figures from that stretch |
+| **Wideband reading implausibly rich** | 5 or more samples are over 15 % richer than commanded, or below λ 0.72 with nothing commanded | A failed or misread sensor looks like this and hides lean. Verify it before trusting it |
+| **Mixture setup in doubt** | The log contradicts a scale or stoich, or a channel's direction had to be assumed | See **Setup warnings** above |
+| **Lean limits loosened** | Lean of commanded set above 5 %, the absolute limit above λ 1.0, or wide-open throttle above 90 % | Put them back, unless you meant it |
+| **Long-term trim not moving** | Long-term trim is the same number on 100 or more usable samples over 60 s or more | Either the PCM is not learning or the channel does not report. Find out which |
+
+The three lean limits can be changed in the wideband options, within a range:
+0–10 % for lean of commanded, λ 0.7–1.1 for the absolute limit and 20–100 % for
+wide-open throttle. Anything outside is refused with a warning and the default
+is used, so a limit typed as 30 or 14.7 cannot switch the warning off.
+
+**What they cannot see.** A wideband that reads a steady few percent rich with
+no closed-loop driving in the log to check it against; a single lean cylinder,
+because the sensor averages a whole bank; anything between logged samples; and
+any load or RPM you did not drive. These checks read a finished log. Nothing
+here watches the engine live or can cut a pull short, so keep a gauge in view.
 
 ### Step 8 — Apply one change, then log the session
 
@@ -552,6 +634,7 @@ One change per revision             or you can't attribute the result
 Every datalog names its revision    or it's unusable later
 Checklist before every write        the server enforces it
 Knock outranks fuelling             hardware vs fuel economy
+Safety checks before anything else  "could not check" is not a pass
 Data quality before conclusions     check what was filtered out
 Apply by hand, then re-log          nothing here writes to a tune
 Commit and push after each session  the remote is the backup

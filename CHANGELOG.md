@@ -10,6 +10,76 @@ the public project.
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-19
+
+Safety checks: every way the app knows that an engine can be lean, or can look
+safe when nothing was measuring it, in one list at the top of each analysis.
+Every part of a report now says what it is and how to read it.
+
+### Added
+
+- **Safety checks** on the Datalogs page, in saved reports and in the
+  comparison. Sixteen checks, each ending as an alert, a warning, clear, or
+  "could not check" with the reason. New ones:
+  - lean at 90 kPa or above while the PCM is not enriching;
+  - the PCM itself commanding leaner than λ 0.95 at full load;
+  - enrichment with no wideband reading, or nothing commanded to compare;
+  - a narrowband O2 sensor reading lean under load, which needs no wideband;
+  - a second wideband reading lean;
+  - a wideband that is stuck, or implausibly rich;
+  - trims of +10 % or more, banks 8 % or more apart, long-term trim that never
+    moves;
+  - injector duty cycle above 85 % outside a pull;
+  - fuel pressure falling 10 % or more under load;
+  - lean limits set looser than normal.
+- **A MAF suggestion that would take fuel out is blocked** where enrichment
+  measured lean in the same MAF range.
+- **Every section explains itself.** One line under each heading says what it
+  is. "How to read this" opens the detail and the next step, and a glossary
+  covers the terms. Saved reports print the detail once, at the end, with only
+  the terms they use.
+- **Two more docs checks** (`scripts/check-kit-docs.mjs`). One fails when a
+  safety check or report section has no explanation on the page, in the reports
+  or in the User Guide. The other fails when a limit the guide quotes is not the
+  one the code uses.
+- The comparison shows lean sample counts for both logs.
+- Narrowband O2 voltages logged in mV are read.
+- User Guide: "The safety checks", with what fires each one, what to do, and
+  what they cannot see.
+
+### Changed
+
+- Reports read in order of importance: safety, data quality, trims, pulls,
+  knock, wideband, then the rest. Units read from the log move to the end.
+- Channels, scales and filtered rows are named in plain words, with the reason
+  a row was left out.
+- The comparison says "before" and "after" throughout, with safety findings first
+  and one line each.
+- λ is written with at least two decimals (λ 1.00, not λ 1).
+- "No lean samples" loses its check mark while a safety check puts the mixture
+  in doubt.
+- A pull with under 80 % of its samples compared to commanded is a warning, not
+  a pass.
+
+### Fixed
+
+- A saved report said "No knock retard" for a log with no knock channel. It now
+  says knock was not checked.
+- **A mistyped lean limit could switch the lean warning off.** 30 for 3 %, or
+  14.7 where λ was asked for, is now refused with a warning.
+- **A pull's own target could be taken for the PCM's stoich.** In a log with
+  commanded AFR but no commanded λ, and more pull than cruise, a target of 12.5
+  read as λ 1.00 and an engine 7 % lean of it raised nothing. Only rows that can
+  be closed loop are used now, and with no such rows the app asks for the stoich.
+- **Lean enrichment was skipped below 80 % throttle** when the log had a
+  power-enrichment flag that stayed off, or a loop status stuck on closed.
+- **Settings carried over to the next log opened.** A scale forced to EQ on one
+  log could swap lean and rich on another.
+- Readings taken with the engine not turning were counted as lean enrichment.
+- The docs check rejected correct links to headings that contain a dash.
+- Docs: how λ and EQ are told apart (`reference/units.md`), the channels worth
+  logging, and where the bin compare and definitions are in the app.
+
 ## [0.51.0] - 2026-12-19
 
 A report for each wide-open pull, with injector duty cycle.
@@ -659,7 +729,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.51.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.52.0...HEAD
+[0.52.0]: https://github.com/ktollison/tuning-garage/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/ktollison/tuning-garage/compare/v0.50.0...v0.51.0
 [0.50.0]: https://github.com/ktollison/tuning-garage/compare/v0.49.0...v0.50.0
 [0.49.0]: https://github.com/ktollison/tuning-garage/compare/v0.48.0...v0.49.0

@@ -116,7 +116,7 @@ const PASSTHROUGH = [
   [/\bpsig\b|\bpsi\s*gauge\b/i, "psig"],
   [/\bhz\b|hertz/i, "Hz"], [/\brpm\b/i, "RPM"], [/%|percent/i, "%"],
   [/\bdeg(rees)?\b|[°](?!\s*[FC])/i, "°"], [/\bms\b|millisec/i, "ms"],
-  [/\b(volts?|v)\b/i, "V"], [/\bkpa?\/s\b/i, "kPa/s"], [/\bafr\b/i, "AFR"],
+  [/\bmv\b|millivolt/i, "mV"], [/\b(volts?|v)\b/i, "V"], [/\bkpa?\/s\b/i, "kPa/s"], [/\bafr\b/i, "AFR"],
   [/^λ$|\blambda\b/i, "λ"], [/^(eq|equiv\w*)$/i, "EQ"], [/\bsec(onds?)?\b|\bs\b/i, "s"],
 ];
 

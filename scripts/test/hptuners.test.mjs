@@ -179,7 +179,7 @@ console.log("— the live column wins over the first match —");
   t(r.silentChannels.some(s => /UEGO/.test(s.column) && s.superseded), "the dead one is reported as superseded");
   // the warning must not claim the check was skipped when a live column covered it
   t(!r.warnings.some(w => /UEGO/.test(w) && /was skipped/.test(w)), "no false 'check was skipped' for a superseded channel");
-  t(r.warnings.some(w => /UEGO/.test(w) && /is being used for/.test(w)), "says which column was used instead");
+  t(r.warnings.some(w => /UEGO/.test(w) && /is being used as the wideband channel/.test(w)), "says which column was used instead");
   t(r.wideband.present === true, "wideband analysis runs");
   t(r.wideband.scale.scale === "afr", `undeclared AFR-range channel inferred as AFR (${r.wideband.scale.scale})`);
 }

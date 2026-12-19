@@ -6,6 +6,7 @@
 // load-resolved map was one-dimensional and nobody noticed, because a map with
 // two rows still looks like a map.
 
+import { EXPLAIN } from "../../app/modules/explain.mjs";
 import { analyze, analyzeVE, analyzeAirModels, analyzeSpark, loadToKpa,
          parseCsv, densify, detectChannels } from "../../app/modules/loganalysis.mjs";
 
@@ -88,7 +89,7 @@ console.log("— knock: max per cell, and the IAT confound —");
   const cell = s.sparkSuggestions[0];
   t(cell.iatSuspect === true, "knock at 135 °F is flagged as an IAT confound");
   t(/IAT spark-retard table/.test(cell.advice), "advises the IAT table before the main table");
-  t(/blend/i.test(s.blendCaveat), "states that logged advance is a High/Low octane blend");
+  t(EXPLAIN.knock.read.some(x => /blend/i.test(x)), "states that logged advance is a High/Low octane blend");
 }
 {
   // the threshold must follow the log's own unit, not assume Fahrenheit
@@ -106,7 +107,8 @@ console.log("— VE: refuses closed-loop data —");
   const v = analyze(hpt(rows, NAMES, UNITS)).ve;
   t(!v.present, "no VE numbers from a closed-loop log");
   t(v.closedLoopSkipped > 100, `${v.closedLoopSkipped} closed-loop rows skipped`);
-  t(/trims/.test(v.why) && /MAF/.test(v.why), "explains that trims describe the MAF table, not VE");
+  t(/wide-open pull/.test(v.fix), "says what to log instead");
+  t(EXPLAIN.ve.read.some(x => /trims/.test(x)) && EXPLAIN.ve.read.some(x => /MAF table/.test(x)), "explains that trims describe the MAF table, not VE");
 }
 
 console.log("— VE: direction of the correction —");
@@ -128,7 +130,7 @@ console.log("— VE: direction of the correction —");
   const c = v.cells.find(c => c.enoughData);
   t(c.multiplier > 1, `leaner than commanded -> multiplier above 1 (${c.multiplier})`);
   t(v.units.load === "kPa", "VE grid is on the table's own axes");
-  t(/one region at a time/.test(v.note), "note keeps the one-change-at-a-time rule");
+  t(/one region at a time/.test(EXPLAIN.ve.next), "note keeps the one-change-at-a-time rule");
 }
 
 console.log("\nVE/spark tests done");

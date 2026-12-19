@@ -598,9 +598,10 @@ async function compareBins() {
   if (r.identical) { out.innerHTML = `<div class="note" style="margin-top:10px">✅ Files are byte-identical (SHA ${r.a.sha256.slice(0,12)}).</div>`; return; }
   out.innerHTML = `
     <div class="note" style="margin-top:10px">${esc(r.a.file.split("/").pop())} → ${esc(r.b.file.split("/").pop())}
-      · <b>${r.totalBytesChanged.toLocaleString()} byte(s) differ</b>
+      · <b>${r.totalBytesChanged.toLocaleString()} bytes differ</b>
       ${r.sizeMismatch ? ` · <b style="color:var(--warn)">⚠ different sizes (${r.a.size} vs ${r.b.size}) — not the same PCM family?</b>` : ""}
       ${r.a.osId !== r.b.osId ? ` · <b style="color:var(--warn)">⚠ different OS (${r.a.osId} vs ${r.b.osId})</b>` : ""}</div>
+    ${learn("binCompare")}
     ${r.regions ? `<table style="margin-top:8px"><tr><th>Region</th><th>Bytes changed</th><th>Cal ID</th></tr>
       ${r.regions.map(g => `<tr ${g.bytesChanged ? "" : `style="opacity:.55"`}><td>${esc(g.name)}</td><td class="num">${g.bytesChanged.toLocaleString()}</td><td class="num">${g.calIdA !== undefined ? (g.calIdA === g.calIdB ? g.calIdA : `<b style="color:var(--warn)">${g.calIdA} → ${g.calIdB}</b>`) : ""}</td></tr>`).join("")}</table>` : ""}
     ${tableDiffHtml(r.tableDiff)}
@@ -1314,17 +1315,18 @@ async function logCompare(current, other) {
   el.innerHTML = `<div class="card" style="margin:10px 0">
     <h3 style="margin-top:0">Before / after — ${esc(d.a.rev || "A")} → ${esc(d.b.rev || "B")}</h3>
     <div class="note">Before: ${esc(d.a.file)} (${d.a.usable} usable rows) · After: ${esc(d.b.file)} (${d.b.usable} usable rows)</div>
+    ${learn("compare")}
     ${d.warnings.map(w => `<div class="note" style="color:var(--warn)">⚠ ${esc(w)}</div>`).join("")}
     <table style="margin-top:8px"><tr><th>MAF (${esc(d.units.maf)})</th><th>Samples before / after</th><th>Trim before (%)</th><th>Trim after (%)</th><th>Change (%)</th><th></th></tr>
       ${d.maf.map(m => `<tr${m.delta == null ? ' class="lowdata"' : ""}><td>${m.from}–${m.to}</td><td class="num">${m.nA ?? "—"} / ${m.nB ?? "—"}</td>
         <td class="num">${sgn(m.trimA)}</td><td class="num">${sgn(m.trimB)}</td>
         <td class="num" style="${m.delta != null ? `background:${trimColor(m.delta, maxAbs)}` : ""}"><b>${m.delta == null ? "not compared" : sgn(m.delta)}</b></td>
         <td class="note">${m.better == null ? "" : m.better ? "closer to zero ✓" : "further from zero"}</td></tr>`).join("")}</table>
-    ${d.wot.length ? `<table><tr><th>RPM</th><th>Samples before / after</th><th>Error before (% lean +)</th><th>Error after (% lean +)</th><th>Change (%)</th></tr>
+    ${d.wot.length ? `<table><tr><th>RPM</th><th>Samples before / after</th><th>Error before (%, + is lean)</th><th>Error after (%, + is lean)</th><th>Change (%)</th></tr>
       ${d.wot.map(w => `<tr><td>${w.from}–${w.to}</td><td class="num">${w.nA ?? "—"} / ${w.nB ?? "—"}</td><td class="num">${sgn(w.errorA, 1)}</td><td class="num">${sgn(w.errorB, 1)}</td><td class="num"><b>${w.delta == null ? "not compared" : sgn(w.delta, 1)}</b></td></tr>`).join("")}</table>` : ""}
-    <div class="note">Knock: ${d.knock.a.samples ?? "—"} → ${d.knock.b.samples ?? "—"} sample(s) with retard; worst ${d.knock.a.worst ?? "—"}° → ${d.knock.b.worst ?? "—"}° (° crank).
+    ${d.leanSamples.wotA != null || d.leanSamples.wotB != null ? `<div class="note"${d.leanSamples.b ? ` style="color:#d03b3b"` : ""}>Lean enrichment samples: ${d.leanSamples.wotA ? `${d.leanSamples.a} of ${d.leanSamples.wotA}` : "none measured"} → ${d.leanSamples.wotB ? `${d.leanSamples.b} of ${d.leanSamples.wotB}` : "none measured"}.</div>` : ""}
+    <div class="note">Knock: ${d.knock.a.samples ?? "—"} → ${d.knock.b.samples ?? "—"} samples with retard; worst ${[d.knock.a, d.knock.b].map(k => (!k.present ? "not logged" : k.worst ? `${k.worst}°` : "none")).join(" → ")} (crankshaft).
       ${d.closedLoop.a || d.closedLoop.b ? ` Closed-loop wideband check: ${sgn(d.closedLoop.a?.errorPct, 1)} % → ${sgn(d.closedLoop.b?.errorPct, 1)} %.` : ""}</div>
-    <div class="note">${esc(d.note)}</div>
     ${exportRow({ kind: "logcompare", a, b, ...filters }, "this comparison")}
   </div>`;
 }
@@ -1343,6 +1345,7 @@ function timelineHtml(tl) {
   const W = 780, laneH = 26, padL = 92, H = lanes.length * laneH + 28;
   const x = t => padL + ((t - tl.startSec) / tl.durationSec) * (W - padL - 10);
   return `<h3 style="margin-top:16px">Event timeline <span class="note">(${tl.events.length} event${tl.events.length === 1 ? "" : "s"} over ${tl.durationSec} s${tl.dropped ? `; ${tl.dropped} lesser ones not shown` : ""})</span></h3>
+  ${learn("timeline")}
   <svg class="chart" viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="group" aria-label="Event timeline">
     ${lanes.map((t, i) => `<text x="${padL - 8}" y="${i * laneH + 16}" text-anchor="end" font-size="12">${esc(tl.types[t].short || tl.types[t].label)}<title>${esc(tl.types[t].label)}</title></text>
       <line x1="${padL}" x2="${W - 10}" y1="${i * laneH + 12}" y2="${i * laneH + 12}" stroke="var(--grid)"/>`).join("")}
@@ -1373,6 +1376,7 @@ function showEvent(k) {
 function mathHtml(m) {
   if (!m || (!m.computed.length && !m.skipped.length)) return "";
   return `<h3 style="margin-top:18px">Math channels — your formulas on this log</h3>
+    ${learn("math")}
     ${m.computed.length ? `<table><tr><th>Formula</th><th>Min</th><th>Avg</th><th>Max</th><th>Unit</th><th>Samples</th><th>Status</th></tr>
       ${m.computed.map(c => `<tr><td><b>${esc(c.name)}</b><div class="note"><code>${esc(c.expression)}</code>${c.caveats.length ? `<br>${c.caveats.map(esc).join("<br>")}` : ""}</div></td>
         <td class="num">${c.min}</td><td class="num">${c.avg}</td><td class="num">${c.max}</td><td>${esc(c.unit || "not stated")}</td><td class="num">${c.samples}</td>
@@ -1488,6 +1492,11 @@ let LOG_FILTERS = {};
 async function logAnalysis(rel, filters) {
   const el = $("#logsum");
   el.innerHTML = `<div class="note">Analyzing…</div>`;
+  // Scales, stoich, delay and lean limits describe ONE log. Carried silently to
+  // the next, a scale forced to EQ would swap lean and rich there. What the
+  // wideband gauge displays, the fuel and the row filters stay.
+  if (LOG_FILTERS.path && LOG_FILTERS.path !== rel)
+    for (const k of ["widebandScale", "commandedScale", "pcmStoich", "widebandDelayMs", "wotTps", "wotLeanLambda", "wotLeanMarginPct"]) delete LOG_FILTERS[k];
   if (filters) LOG_FILTERS = { ...LOG_FILTERS, ...filters };
   LOG_FILTERS.path = rel;
   const qs = new URLSearchParams(Object.entries(LOG_FILTERS).filter(([, v]) => v !== "" && v != null));
@@ -1495,30 +1504,26 @@ async function logAnalysis(rel, filters) {
   if (!r.ok) { el.innerHTML = `<div class="empty">${esc(r.reason || r.error)}</div>`; return; }
 
   const rej = r.rejected;
-  const rejTotal = Object.values(rej).reduce((a, b) => a + b, 0);
   const bins = (r.mafBins.bins || []).filter(b => b.n > 0);
   const maxAbs = Math.max(0.1, ...bins.map(b => Math.abs(b.avgTotal)));
 
   el.innerHTML = `
-    <h3 style="margin-top:14px">Trim analysis — ${esc(rel.split("/").pop())}</h3>
+    <h3 style="margin-top:14px">Log analysis — ${esc(rel.split("/").pop())}</h3>
     ${exportRow({ kind: "log", ...LOG_FILTERS }, "this analysis")}
     ${compareControls(rel)}
     <div id="logcompare"></div>
+    ${safetyHtml(r.safety)}
     ${timelineHtml(r.timeline)}
 
-    <div class="note" style="margin-bottom:6px">
-      <b>${r.keptCount.toLocaleString()}</b> of ${r.rowCount.toLocaleString()} rows usable
-      (${rejTotal.toLocaleString()} filtered out).
-      Trim data only means anything warmed up, in closed loop, off power enrichment and at steady state —
-      everything else is noise that produces confident, wrong corrections.
-    </div>
-    <table style="margin-bottom:10px"><tr><th>Filtered out</th><th>Rows</th></tr>
-      ${Object.entries(rej).filter(([, n]) => n).map(([k, n]) =>
-        `<tr><td>${esc({pcmSilent:"PCM not reporting (key off / logger kept recording)",noData:"No data in row (between sessions)",cold:"Not warmed up",openLoop:"Open loop",loopUnknown:"Loop state unknown (no status reading)",powerEnrich:"Power enrichment",transient:"Transient (throttle/RPM moving)",notRunning:"Engine not running",incompleteTrim:"Only one trim channel live",noTrimData:"No trim data in row"}[k] || k)}</td><td class="num">${n.toLocaleString()}</td></tr>`).join("")}
+    <h3 style="margin-top:16px">Data quality <span class="note">(${r.keptCount.toLocaleString()} of ${r.rowCount.toLocaleString()} rows usable for trims)</span></h3>
+    ${learn("quality")}
+    <table style="margin-bottom:10px"><tr><th>Left out</th><th>Rows</th><th>Why</th></tr>
+      ${Object.entries(rej).filter(([, n]) => n).map(([k, n]) => { const [what, why] = STATE.explain?.rejects?.[k] || [k, ""];
+        return `<tr><td>${esc(what)}</td><td class="num">${n.toLocaleString()}</td><td class="note">${esc(why)}</td></tr>`; }).join("")}
     </table>
 
     ${loopCheckHtml(r.loopCheck)}
-    ${r.missingChannels.length ? `<div class="note" style="color:var(--warn)">⚠ Channels not found in this log: ${r.missingChannels.map(esc).join(", ")} — filtering is weaker without them, so treat the result with more suspicion.</div>` : ""}
+    ${r.missingChannels.length ? `<div class="note" style="color:var(--warn)">⚠ Channels not found in this log: ${r.missingChannels.map(c => esc(roleName(c))).join(", ")} — filtering is weaker without them, so treat the result with more suspicion.</div>` : ""}
     ${(r.warnings || []).map(w => `<div class="note" style="color:var(--warn)">⚠ ${esc(w)}</div>`).join("")}
 
     <div class="note" style="margin:8px 0">
@@ -1528,12 +1533,10 @@ async function logAnalysis(rel, filters) {
     </div>
 
     <details style="margin-bottom:10px"><summary>Units read from this log</summary>
-      <div class="note">Every channel below was read in the unit shown. A wrong unit here is the one mistake
-        that produces confident, wrong numbers everywhere downstream — the app refuses to convert an unknown
-        unit, but it cannot know that a header saying <code>psi</code> is telling the truth.</div>
-      <table><tr><th>Role</th><th>Channel</th><th>Unit read</th><th>Quantity</th></tr>
+      ${learn("units")}
+      <table><tr><th>Used as</th><th>Channel</th><th>Unit read</th><th>Quantity</th></tr>
       ${Object.entries(r.channelUnits || {}).filter(([, u]) => u.column).map(([role, u]) => `<tr>
-        <td>${esc(role)}</td><td>${esc(u.column)}</td>
+        <td>${esc(roleName(role))}</td><td>${esc(u.column)}</td>
         <td class="num">${u.unit ? esc(u.unit) : '<span style="color:var(--warn)">none stated</span>'}</td>
         <td class="note">${u.quantity ? esc(u.quantity) + (u.convertible ? "" : " (not convertible)") : "—"}</td>
       </tr>`).join("")}</table>
@@ -1556,6 +1559,7 @@ async function logAnalysis(rel, filters) {
 
     ${bins.length ? `
       <h3>Total fuel trim (%) by MAF frequency (${esc(r.mafBins.axisUnit || "Hz")})</h3>
+      ${learn("trims")}
       ${trimBarChart(bins, maxAbs)}
       <table style="margin-top:8px">
         <tr><th>MAF ${esc(r.mafBins.axisUnit || "Hz")}</th><th>Samples</th><th>LTFT (%)</th><th>STFT (%)</th><th>Total (%)</th><th>Suggested MAF change (%)</th></tr>
@@ -1565,22 +1569,22 @@ async function logAnalysis(rel, filters) {
           <td class="num">${b.avgLtft > 0 ? "+" : ""}${b.avgLtft}%</td>
           <td class="num">${b.avgStft > 0 ? "+" : ""}${b.avgStft}%</td>
           <td class="num"><b>${b.avgTotal > 0 ? "+" : ""}${b.avgTotal}%</b></td>
-          <td class="num">${b.enoughData
+          <td class="num">${b.leanConflict
+            ? `<b style="color:#d03b3b">⚠ do not apply (${b.suggestedPct}%)</b> <span class="note">enrichment ran lean here</span>`
+            : b.enoughData
             ? `<b>${b.suggestedPct > 0 ? "+" : ""}${b.suggestedPct}%</b> <span class="note">(×${b.multiplier})</span>`
             : `<span class="note">only ${b.n} samples — need ${r.mafBins.minSamples}</span>`}</td></tr>`).join("")}
       </table>
       <div class="actions">
-        <button class="btn" onclick='copyTable(${JSON.stringify(JSON.stringify(bins.filter(b => b.enoughData)))})'>Copy suggestions as TSV</button>
+        <button class="btn" onclick='copyTable(${JSON.stringify(JSON.stringify(bins.filter(b => b.enoughData && !b.leanConflict)))})'>Copy suggestions as TSV</button>
       </div>
-      <div class="note">Positive trim means the PCM is adding fuel, so the MAF table is reading low there and the g/s value should go <b>up</b> by that percentage. Rows in grey don't have enough samples to trust.
-        <b>These are draft readings</b> — apply them by hand in HP Tuners after you agree, one region at a time, and log again.</div>
     ` : `<div class="empty">No usable MAF-frequency bins. Either the log has no MAF Hz channel, or nothing survived filtering.</div>`}
 
-    ${pullsHtml(r.pulls, r.wideband)}
+    ${pullsHtml(r.pulls, r.safety)}
 
     ${sparkHtml(r.spark)}
 
-    ${widebandHtml(r.wideband)}
+    ${widebandHtml(r.wideband, r.safety)}
     ${airModelsHtml(r.airModels)}
     ${veHtml(r.ve)}
     ${mathHtml(r.math)}
@@ -1590,6 +1594,7 @@ async function logAnalysis(rel, filters) {
       ${heatMap(r.heat)}
       <div class="note">Cell values are total fuel trim in ${esc(r.heat.valueUnit || "%")}.</div>
     ` : ""}
+    ${glossaryHtml()}
     <div class="note">${esc(r.note)}</div>`;
   if (!NO_SCROLL) el.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
@@ -1625,21 +1630,54 @@ function gridSvg(map, colorFn, fmt, enoughFn = () => true,
   </svg>`;
 }
 
+// What a section is, always in view; how to read it, one click away. The words
+// live in app/modules/explain.mjs, shared with the saved reports.
+function learn(id) {
+  const e = STATE.explain?.sections?.[id];
+  return e ? `<div class="note">${esc(e.line)}</div>
+    <details><summary>How to read this</summary><ul class="note">${e.read.map(x => `<li>${esc(x)}</li>`).join("")}<li><b>Next:</b> ${esc(e.next)}</li></ul></details>` : "";
+}
+const roleName = r => STATE.explain?.roles?.[r] || r;
+const lam = v => (Number.isInteger(+v) ? (+v).toFixed(2) : v);       // λ 1.00, never "λ 1"
+function glossaryHtml() {
+  const g = STATE.explain?.glossary;
+  return g ? `<details style="margin-top:16px"><summary>Glossary: what the terms on this page mean</summary>
+    <table>${g.map(x => `<tr><td><b>${esc(x.term)}</b></td><td class="note">${esc(x.text)}</td></tr>`).join("")}</table></details>` : "";
+}
+
+// Safety checks: first on the page. What fired is spelled out; what could not
+// run is listed as such, because "not checked" must never look like a pass.
+function safetyHtml(s) {
+  if (!s) return "";
+  const of = st => s.checks.filter(c => c.status === st);
+  const fired = [...of("alert"), ...of("warn")], red = s.alerts > 0;
+  return `<div class="card" id="safety" style="margin:10px 0${red ? ";border-color:#d03b3b" : fired.length ? ";border-color:var(--warn)" : ""}">
+    <b>Safety checks</b> <span class="note">${s.alerts} alert${s.alerts === 1 ? "" : "s"} · ${s.warnings} warning${s.warnings === 1 ? "" : "s"} · ${s.clear} clear · ${s.unchecked} could not run</span>
+    ${learn("safety")}
+    ${fired.length ? fired.map(c => `<div style="margin-top:6px;color:${c.status === "alert" ? "#d03b3b" : "var(--warn)"}">⚠ <b>${esc(c.title)}.</b> ${esc(c.text)}</div>`).join("")
+      : `<div class="note" style="margin-top:4px">Nothing found by the ${s.clear} checks that could run on this log.</div>`}
+    <details style="margin-top:6px"><summary>Clear (${s.clear}) and could not run (${s.unchecked})</summary>
+      <table><tr><th>Check</th><th>Result</th><th>Found</th></tr>
+      ${[...of("unchecked"), ...of("clear")].map(c => `<tr><td>${esc(c.title)}<div class="note">${esc(c.asks || "")}</div></td><td>${c.status === "clear" ? "clear" : `<b style="color:var(--warn)">could not check</b>`}</td><td class="note">${esc(c.text)}</td></tr>`).join("")}</table></details>
+  </div>`;
+}
+
 // Wide-open pulls: mixture, knock, spark and injector duty along the RPM climb.
 // The findings are worded once, in the analysis, and the saved report uses the
 // same text.
 const FINDING = { bad: ["⚠", "#d03b3b"], warn: ["⚠", "var(--warn)"], ok: ["✅", "inherit"], note: ["→", "inherit"] };
-function pullsHtml(p, wb) {
+function pullsHtml(p, safety) {
   if (!p) return "";
   const stab = c => `at ${c.t} s: ${c.sec} s, ${c.rpmFrom}–${c.rpmTo} RPM`;
   if (!p.present) return `
     <h3 style="margin-top:18px">Wide-open pulls</h3>
-    <div class="note"><b>None in this log</b> — ${esc(p.reason)}.${p.closest.length ? ` Closest: ${p.closest.map(c => esc(stab(c))).join("; ")}.` : ""}
-      A pull is ${esc(p.definitionText)}.</div>`;
+    ${learn("pulls")}
+    <div class="note"><b>None in this log</b>: ${esc(p.reason)}.${p.closest.length ? ` Closest: ${p.closest.map(c => esc(stab(c))).join("; ")}.` : ""}</div>`;
   const bad = "color:#d03b3b;font-weight:600", v = (x, u = "") => (x === null ? "—" : `${x}${u}`);
   return `
     <h3 style="margin-top:18px">Wide-open pulls <span class="note">(${p.pulls.length}${p.dropped ? `; ${p.dropped} smaller not shown` : ""})</span></h3>
-    ${wb?.setupWarnings?.length || wb?.scale?.assumedLambda || wb?.commandedScale?.assumedLambda ? `<div class="note" style="color:var(--warn)">⚠ The mixture setup is in doubt — see the warnings in the wideband section. Lean and rich below are only as good as that setup.</div>` : ""}
+    ${learn("pulls")}
+    ${safety?.doubts.length ? `<div class="note" style="color:var(--warn)">⚠ The mixture figures below are in doubt: ${esc(safety.doubts.join("; "))}. See the safety checks at the top.</div>` : ""}
     ${p.pulls.map(q => `
       <div class="card" style="margin:10px 0${q.findings.some(f => f.level === "bad") ? ";border-color:#d03b3b" : ""}">
         <b>Pull ${q.n}: ${q.rpmFrom}–${q.rpmTo} RPM in ${q.sec} s</b>
@@ -1655,7 +1693,7 @@ function pullsHtml(p, wb) {
           <td class="num">${v(b.spark, "°")}</td>
           <td class="num"${b.dutyHigh ? ` style="${bad}"` : ""}>${v(b.dutyPct, " %")}</td></tr>`).join("")}</table>
       </div>`).join("")}
-    <div class="note">A pull is ${esc(p.definitionText)}. Knock retard and duty cycle show the highest in each band; λ and spark are averages. Faded rows have very few samples; a row with a problem is never faded. ${esc(p.note)}</div>`;
+    <div class="note">Faded rows have very few samples. A row with a problem is never faded.</div>`;
 }
 
 // Knock outranks fuelling: it is the failure mode that destroys hardware.
@@ -1668,12 +1706,12 @@ function sparkHtml(s) {
 
   return `
     <h3 style="margin-top:18px">Spark &amp; knock${s.krChannel ? ` — ${esc(s.krChannel)}` : ""}</h3>
+    ${learn("knock")}
 
     ${!s.hasKnockChannel ? `<div class="note" style="color:var(--warn)">⚠ No knock-retard channel — spark advance is shown, but nothing here can tell you whether the engine is knocking. Log KR.</div>`
       : knocked ? `<div class="card" style="border-color:#d03b3b;margin:10px 0">
         <b style="color:#d03b3b">⚠ Knock retard on ${s.krSamples} sample${s.krSamples === 1 ? "" : "s"} across ${s.eventCount} event${s.eventCount === 1 ? "" : "s"}.</b>
-        <div class="note" style="margin-top:4px">Worst: <b>${s.worst.kr}° retard</b> at ${s.worst.rpm} RPM${s.worst.load != null ? `, ${s.worst.load} ${esc(s.yUnit || "")}` : ""}${s.worst.iat != null ? `, IAT ${s.worst.iat} ${esc(s.iatUnit || "(unit not stated)")}` : ""}${s.worst.spark != null ? `, ${s.worst.spark}° advance` : ""}.
-        Knock is the failure mode that destroys pistons — resolve it before chasing fuelling or adding timing anywhere.</div></div>`
+        <div class="note" style="margin-top:4px">Worst: <b>${s.worst.kr}° retard</b> at ${s.worst.rpm} RPM${s.worst.load != null ? `, ${s.worst.load} ${esc(s.yUnit || "")}` : ""}${s.worst.iat != null ? `, IAT ${s.worst.iat} ${esc(s.iatUnit || "(unit not stated)")}` : ""}${s.worst.spark != null ? `, ${s.worst.spark}° advance` : ""}.</div></div>`
       : `<div class="note">✅ No knock retard recorded across ${s.runningSamples.toLocaleString()} running samples.</div>`}
 
     ${s.events.length ? `
@@ -1684,26 +1722,24 @@ function sparkHtml(s) {
           <td class="num">${e.load ?? "—"}</td><td class="num">${e.iat ?? "—"}</td>
           <td class="num">${e.sparkAtPeak ?? "—"}°</td><td class="num">${e.samples}</td>
           <td class="note">${e.suspectFalse ? "light load — possible false knock (rough road, drivetrain noise)" : ""}</td></tr>`).join("")}
-      </table>
-      <div class="note">Retard under light throttle is often the knock sensor hearing the road rather than the engine. Retard at high load is real until proven otherwise.</div>` : ""}
+      </table>` : ""}
 
     ${s.krMap ? `
       <h3>Knock retard map — RPM × ${esc(s.yRole?.toUpperCase() || "load")} (${esc(s.yUnit || "unit not stated")})</h3>
       ${gridSvg(s.krMap, c => krColor(c.max, krMax), c => (c.max ? c.max.toFixed(1) : "·"), () => true,
           c => `${c.x} RPM, ${c.y} ${s.yUnit || ""}: max ${c.max}° retard over ${c.n} samples`)}
-      <div class="note">Each cell shows the <b>maximum</b> retard seen there, not the average — one hard event matters more than a quiet mean. Dots are cells that never retarded.</div>` : ""}
+      <div class="note">The <b>highest</b> retard seen in each cell. A dot means none.</div>` : ""}
 
     ${s.sparkMap ? `
       <h3>Spark advance map — average ${esc(s.units.spark)}</h3>
       ${(() => { const vs = s.sparkMap.cells.map(c => c.avg); const lo = Math.min(...vs), hi = Math.max(...vs);
          return gridSvg(s.sparkMap, c => sparkColor(c.avg, lo, hi), c => c.avg.toFixed(0), () => true,
             c => `${c.x} RPM, ${c.y} ${s.yUnit || ""}: ${c.avg}° average advance (max ${c.max}°, n=${c.n})`); })()}
-      <div class="note">Average commanded advance per cell. Compare against the knock map above: timing that coincides with retard is the timing to pull first.</div>` : ""}
+      <div class="note">Average advance in each cell. Where this overlaps retard in the map above is the timing to pull first.</div>` : ""}
 
     ${(s.sparkSuggestions || []).length ? `
       <h3 style="margin-top:18px">Suggested spark change</h3>
-      <div class="note">Per cell, the <b>maximum</b> retard seen and the subtraction that follows from it.
-        Draft readings — apply by hand, one region at a time, and re-log.</div>
+      <div class="note">The retard seen, and how much to subtract so it would not have been needed. Apply by hand, one region at a time, and log again.</div>
       <table><tr><th>RPM</th><th>Load (${esc(s.yUnit || "unit not stated")})</th><th>Max KR</th><th>Subtract</th><th>IAT while knocking</th><th></th></tr>
       ${s.sparkSuggestions.map(c => `<tr${c.iatSuspect ? ' style="opacity:.75"' : ""}>
         <td class="num">${c.rpm}–${c.rpm + s.rpmBin}</td><td class="num">${c.load}</td>
@@ -1711,10 +1747,7 @@ function sparkHtml(s) {
         <td class="num"><b>${c.iatSuspect ? "—" : c.delta + "°"}</b></td>
         <td class="num">${c.iat ?? "—"}${c.iat != null ? " " + esc(s.krMap?.iatUnit || "") : ""}</td>
         <td class="note">${c.iatSuspect ? "<b style=\"color:var(--warn)\">⚠ heat, not timing</b> — check the IAT spark-retard table first" : "High Octane table"}</td>
-      </tr>`).join("")}</table>
-      <div class="note" style="margin-top:8px">${esc(s.blendCaveat)}</div>` : ""}
-
-    <div class="note">${esc(s.note)}</div>`;
+      </tr>`).join("")}</table>` : ""}`;
 }
 
 // The two air models the PCM carries. Where they disagree is where the MAF
@@ -1726,14 +1759,14 @@ function airModelsHtml(a) {
   const big = Math.abs(a.overallDiffPct) > 3;
   return `
     <h3 style="margin-top:18px">MAF vs speed-density</h3>
+    ${learn("airModels")}
     <div class="note">${esc(a.dynAirChannel)} against ${esc(a.mafChannel)}, ${a.samples} samples ·
       overall <b style="color:${big ? "var(--warn)" : "inherit"}">${a.overallDiffPct > 0 ? "+" : ""}${a.overallDiffPct}%</b></div>
     <table><tr><th>RPM</th><th>Load (kPa)</th><th>Samples</th><th>Dyn air (g/s)</th><th>MAF (g/s)</th><th>Difference</th></tr>
     ${a.cells.filter(c => c.enoughData).sort((p, q) => p.x - q.x || q.y - p.y).map(c => `<tr>
       <td class="num">${c.x}–${c.x + a.rpmBin}</td><td class="num">${c.y}</td><td class="num">${c.n}</td>
       <td class="num">${c.dynAirGs.toFixed(2)}</td><td class="num">${c.mafGs.toFixed(2)}</td>
-      <td class="num"><b>${c.diffPct > 0 ? "+" : ""}${c.diffPct}%</b></td></tr>`).join("")}</table>
-    <div class="note">${esc(a.note)}</div>`;
+      <td class="num"><b>${c.diffPct > 0 ? "+" : ""}${c.diffPct}%</b></td></tr>`).join("")}</table>`;
 }
 
 // Closed/open loop comes from Fuel System Status when it is logged; the old
@@ -1741,11 +1774,12 @@ function airModelsHtml(a) {
 function loopCheckHtml(c) {
   if (!c || !c.rows) return "";
   return `<div class="note" style="margin-bottom:6px${c.suspect ? ";color:var(--warn)" : ""}">
-    ${c.suspect ? "⚠ " : ""}<b>Loop state from ${esc(c.channel)}.</b>
-    Cross-check against commanded mixture: consistent on ${c.consistentPct}% of ${c.rows.toLocaleString()} rows.
-    ${c.explained ? `${c.explained.toLocaleString()} rows differ for a known reason (${[c.notReadyAtStoich ? `${c.notReadyAtStoich.toLocaleString()} O2 sensors not ready` : "", c.decelAtStoich ? `${c.decelAtStoich.toLocaleString()} decel fuel cut` : ""].filter(Boolean).join(", ")}, with stoichiometric still commanded).` : ""}
-    ${c.unexplained ? `${c.unexplained.toLocaleString()} rows (${c.disagreePct}%) disagree with no known reason; the warning fires above ${c.limitPct}%.` : "No unexplained disagreement."}
-    ${c.notReadyRich ? `${c.notReadyRich.toLocaleString()} rich “not ready” rows (warm-up, cold or just after a start) would have been read as power enrichment without this channel.` : ""}
+    ${c.suspect ? "⚠ " : ""}Open or closed loop was read from <b>${esc(c.channel)}</b>. It agrees with the commanded mixture on ${c.consistentPct} % of ${c.rows.toLocaleString()} rows.
+    ${c.explained || c.unexplained || c.notReadyRich ? `<details><summary>Rows that differ</summary><ul>
+      ${c.notReadyAtStoich ? `<li>${c.notReadyAtStoich.toLocaleString()}: O2 sensors not ready yet. Expected.</li>` : ""}
+      ${c.decelAtStoich ? `<li>${c.decelAtStoich.toLocaleString()}: decel fuel cut. Expected.</li>` : ""}
+      ${c.unexplained ? `<li>${c.unexplained.toLocaleString()} (${c.disagreePct} %): no known reason. A warning appears above ${c.limitPct} %.</li>` : ""}
+      ${c.notReadyRich ? `<li>${c.notReadyRich.toLocaleString()} rich warm-up rows would have counted as power enrichment without this channel.</li>` : ""}</ul></details>` : ""}
   </div>`;
 }
 
@@ -1755,9 +1789,11 @@ function veHtml(v) {
   if (!v) return "";
   if (!v.present) return `
     <h3 style="margin-top:18px">VE correction</h3>
-    <div class="note"><b>Not computed</b> — ${esc(v.reason)}.${v.why ? ` ${esc(v.why)}` : ""}</div>`;
+    ${learn("ve")}
+    <div class="note"><b>Not computed</b>: ${esc(v.reason)}.${v.fix ? ` ${esc(v.fix)}.` : ""}</div>`;
   return `
     <h3 style="margin-top:18px">VE correction — open loop only</h3>
+    ${learn("ve")}
     <div class="note">${v.openLoopSamples} open-loop samples, ${v.closedLoopSkipped} closed-loop rows skipped${v.warmupSkipped ? `, ${v.warmupSkipped} warm-up` : ""}${v.decelSkipped ? `, ${v.decelSkipped} decel fuel cut` : ""}${v.faultSkipped ? `, ${v.faultSkipped} fuel-system fault` : ""} ·
       open loop identified by ${esc(v.openLoopBasis)}</div>
     <table><tr><th>RPM</th><th>Load (kPa)</th><th>Samples</th><th>Measured λ</th><th>Commanded λ</th><th>Multiply VE by</th><th>Change</th></tr>
@@ -1766,22 +1802,24 @@ function veHtml(v) {
       <td class="num">${c.avgMeasuredLambda}</td><td class="num">${c.avgCommandedLambda}</td>
       <td class="num"><b>${c.multiplier}</b></td>
       <td class="num">${c.changePct > 0 ? "+" : ""}${c.changePct}%</td></tr>`).join("")}</table>
-    <div class="note">Greyed rows are below ${v.minSamples} samples — shown for completeness, not for applying. ${esc(v.note)}</div>`;
+    <div class="note">Greyed rows are below ${v.minSamples} samples: shown for completeness, not for applying.</div>`;
 }
 
 // Wideband is the only thing that can see open loop and WOT — where trims
 // don't exist and a lean mixture is the expensive kind of mistake.
-function widebandHtml(wb) {
+function widebandHtml(wb, safety) {
   if (!wb) return "";
+  const doubt = safety?.doubts || [];
   if (!wb.present) return `<div class="note" style="margin-top:12px">No wideband channel in this log — ${esc(wb.reason)}. Trim analysis above only covers closed loop; log your wideband to see WOT and power enrichment.</div>`;
 
   const danger = wb.leanWotSamples > 0;
   const scaleNote = wb.scale.assumedLambda
     ? `<b style="color:var(--warn)">⚠ ${esc(wb.scale.basis)}</b> — if it is actually EQ, every number below is inverted. Set the scale explicitly to be sure.`
-    : `Scale: ${esc(wb.scale.scale)} (${esc(wb.scale.basis)})`;
+    : `Read as ${esc({ lambda: "λ", eq: "EQ", afr: "AFR" }[wb.scale.scale] || wb.scale.scale)} (${esc(wb.scale.basis)})`;
 
   return `
     <h3 style="margin-top:18px">Wideband — ${esc(wb.channel)}</h3>
+    ${learn("wideband")}
     <div class="note">${scaleNote} · Fuel (display only): ${esc(wb.fuel.label)}, stoich ${wb.fuel.stoich} ·
       ${wb.commandedChannel ? `compared against ${esc(wb.commandedChannel)}${wb.commandedScale?.resolved || wb.commandedScale?.assumedLambda ? ` <span style="color:${wb.commandedScale.assumedLambda ? "var(--warn)" : "inherit"}">(${esc(wb.commandedScale.basis)})</span>` : ""}` : `<b style="color:var(--warn)">no commanded-AFR channel — measured values only, no error figure</b>`}</div>
     <div class="note">Wideband read at <b>${wb.stoichs?.wb?.value ?? "—"}</b> AFR = λ 1.00 (${esc(wb.stoichs?.wb?.basis || "")})
@@ -1791,29 +1829,27 @@ function widebandHtml(wb) {
     ${wb.wotDefinition.warmupExcluded ? `<div class="note">${wb.wotDefinition.warmupExcluded} rich warm-up samples (Fuel System Status “not ready” with the engine cold) were left out of the power-enrichment check.</div>` : ""}
 
     ${danger ? `<div class="card" style="border-color:#d03b3b;margin:10px 0">
-      <b style="color:#d03b3b">⚠ ${wb.leanWotSamples} of ${wb.wotSamples} power-enrichment or wide-open-throttle samples ran more than ${wb.wotDefinition.leanMarginPct}% leaner than commanded, or leaner than λ ${wb.wotDefinition.leanLimitLambda}.</b>
-      <div class="note" style="margin-top:4px">Leanest point: <b>λ ${wb.worstWot.lambda}</b> (${(wb.worstWot.lambda * wb.fuel.stoich).toFixed(1)} AFR) at ${wb.worstWot.rpm} RPM${wb.worstWot.commanded ? `, where λ ${wb.worstWot.commanded} was commanded` : ""}.
-      Lean at high load is how engines get hurt — treat this as a stop-and-investigate, not a tuning nicety. Check fuel supply and injector sizing before adding timing.</div>
-    </div>` : (wb.wotSamples && !wb.wotCompared ? `<div class="note"><b style="color:var(--warn)">⚠ Not checked against commanded:</b> none of the ${wb.wotSamples} enrichment samples had a usable commanded mixture. None was leaner than λ ${wb.wotDefinition.leanLimitLambda}, which does not show the engine is on target.</div>`
-      : wb.wotSamples ? `<div class="note">${(wb.setupWarnings || []).length ? "No enrichment samples read" : "✅ No WOT samples"} more than ${wb.wotDefinition.leanMarginPct}% leaner than commanded, or leaner than λ ${wb.wotDefinition.leanLimitLambda}, across ${wb.wotCompared} compared samples${(wb.setupWarnings || []).length ? " — but see the warning above before relying on that" : ""}.</div>` : `<div class="note">No power-enrichment or wide-open-throttle samples in this log (PE active${wb.wotDefinition.enrichmentProxy ? ", commanded richer than λ 0.98" : ""}, or throttle ≥ ${wb.wotDefinition.tpsThresholdPct}%).</div>`)}
+      <b style="color:#d03b3b">⚠ ${wb.leanWotSamples} of ${wb.wotSamples} power-enrichment or wide-open-throttle samples ran more than ${wb.wotDefinition.leanMarginPct}% leaner than commanded, or leaner than λ ${lam(wb.wotDefinition.leanLimitLambda)}.</b>
+      <div class="note" style="margin-top:4px">Leanest point: <b>λ ${lam(wb.worstWot.lambda)}</b> (${(wb.worstWot.lambda * wb.fuel.stoich).toFixed(1)} AFR) at ${Math.round(wb.worstWot.rpm)} RPM${wb.worstWot.commanded ? `, where λ ${lam(wb.worstWot.commanded)} was commanded` : ""}.</div>
+    </div>` : (wb.wotSamples && !wb.wotCompared ? `<div class="note"><b style="color:var(--warn)">⚠ Not checked against commanded:</b> none of the ${wb.wotSamples} enrichment samples had a usable commanded mixture. None was leaner than λ ${lam(wb.wotDefinition.leanLimitLambda)}, which does not show the engine is on target.</div>`
+      : wb.wotSamples ? `<div class="note">${doubt.length ? "No enrichment samples read" : "✅ No enrichment samples read"} more than ${wb.wotDefinition.leanMarginPct}% leaner than commanded, or leaner than λ ${lam(wb.wotDefinition.leanLimitLambda)}, across ${wb.wotCompared} compared samples${doubt.length ? ` — but see the safety checks at the top (${esc(doubt.join("; "))}) before relying on that` : ""}.</div>` : `<div class="note">No power-enrichment or wide-open-throttle samples in this log (PE active${wb.wotDefinition.enrichmentProxy ? ", commanded richer than λ 0.98" : ""}, or throttle ≥ ${wb.wotDefinition.tpsThresholdPct}%).</div>`)}
 
     ${wb.wot.length ? `
-      <h3>Wide-open throttle by RPM</h3>
-      <table><tr><th>RPM</th><th>Samples</th><th>Measured</th><th>Commanded</th><th>Error</th><th>Leanest</th></tr>
+      <h3>Enrichment and wide-open throttle by RPM</h3>
+      <table><tr><th>RPM</th><th>Samples</th><th>Measured</th><th>Commanded</th><th>Error (+ = lean)</th><th>Leanest</th></tr>
         ${wb.wot.map(b => `<tr${b.lean ? ` style="color:#d03b3b"` : ""}>
           <td>${b.from}–${b.to}</td><td class="num">${b.n}</td>
-          <td class="num"><b>λ ${b.avgLambda}</b> <span class="note">(${b.avgAfr} AFR)</span></td>
-          <td class="num">${b.commandedLambda != null ? `λ ${b.commandedLambda} <span class="note">(${b.commandedAfr} AFR)</span>` : "—"}</td>
+          <td class="num"><b>λ ${lam(b.avgLambda)}</b> <span class="note">(${b.avgAfr} AFR)</span></td>
+          <td class="num">${b.commandedLambda != null ? `λ ${lam(b.commandedLambda)} <span class="note">(${b.commandedAfr} AFR)</span>` : "—"}</td>
           <td class="num">${b.errorPct != null ? `${b.errorPct > 0 ? "+" : ""}${b.errorPct}%` : "—"}</td>
-          <td class="num">λ ${b.leanestLambda}</td></tr>`).join("")}
-      </table>
-      <div class="note">Positive error means leaner than commanded. λ below 1.00 is rich, above 1.00 is lean.</div>` : ""}
+          <td class="num">λ ${lam(b.leanestLambda)}</td></tr>`).join("")}
+      </table>` : ""}
 
     ${wb.closedLoopCheck ? `
       <h3>Closed-loop cross-check</h3>
       <div class="note">Over ${wb.closedLoopCheck.samples} closed-loop samples the wideband measured
-        <b>λ ${wb.closedLoopCheck.avgMeasuredLambda}</b> (${wb.closedLoopCheck.avgMeasuredAfr} AFR) against
-        <b>λ ${wb.closedLoopCheck.avgCommandedLambda}</b> commanded — ${wb.closedLoopCheck.errorPct > 0 ? "+" : ""}${wb.closedLoopCheck.errorPct}%.
+        <b>λ ${lam(wb.closedLoopCheck.avgMeasuredLambda)}</b> (${wb.closedLoopCheck.avgMeasuredAfr} AFR) against
+        <b>λ ${lam(wb.closedLoopCheck.avgCommandedLambda)}</b> commanded — ${wb.closedLoopCheck.errorPct > 0 ? "+" : ""}${wb.closedLoopCheck.errorPct}%.
         ${Math.abs(wb.closedLoopCheck.errorPct) > 2
           ? `<b style="color:var(--warn)">The narrowband loop thinks it is on target while the wideband disagrees</b> — suspect the O2 sensors, the commanded table, or wideband calibration before trusting the trim corrections above.`
           : `Consistent with the trim data, so the fuelling corrections above rest on solid ground.`}</div>` : ""}
@@ -1826,14 +1862,13 @@ function widebandHtml(wb) {
       <div><label>Commanded scale</label><select id="wbCmdScale">${["", "afr", "lambda", "eq"].map(s =>
         `<option value="${s}" ${wb.commandedScale?.basis === "set manually" && wb.commandedScale.scale === s ? "selected" : ""}>${s === "" ? "auto-detect" : s}</option>`).join("")}</select></div>
       <div><label>PCM stoich (AFR, blank = from the log)</label><input id="wbPcmStoich" type="number" step="0.01" placeholder="from the log" value="${wb.stoichs?.pcm?.basis === "set manually" ? wb.stoichs.pcm.value : ""}"></div>
-      <div><label>WOT throttle (%)</label><input id="wbTps" type="number" value="${wb.wotDefinition.tpsThresholdPct}"></div>
-      <div><label>Lean of commanded (%)</label><input id="wbMargin" type="number" step="0.5" value="${wb.wotDefinition.leanMarginPct}"></div>
-      <div><label>Absolute lean limit (λ)</label><input id="wbLean" type="number" step="0.01" value="${wb.wotDefinition.leanLimitLambda}"></div>
+      <div><label>WOT throttle (%)</label><input id="wbTps" type="number" min="20" max="100" value="${wb.wotDefinition.tpsThresholdPct}"></div>
+      <div><label>Lean of commanded (%)</label><input id="wbMargin" type="number" min="0" max="10" step="0.5" value="${wb.wotDefinition.leanMarginPct}"></div>
+      <div><label>Absolute lean limit (λ)</label><input id="wbLean" type="number" min="0.7" max="1.1" step="0.01" value="${wb.wotDefinition.leanLimitLambda}"></div>
       <div><label>Wideband displays AFR at</label><input id="wbStoich" type="number" step="0.01" value="${wb.stoichs?.wb?.value ?? 14.7}"></div>
       <div><label>Wideband delay (ms, blank = measure)</label><input id="wbDelay" type="number" min="0" step="10" placeholder="measure" value="${wb.delay?.manual ? wb.delay.ms : ""}"></div>
     </div>
-    <div class="actions"><button class="btn" onclick="rerunWideband()">Re-run wideband</button></div>
-    <div class="note">${esc(wb.note)}</div>`;
+    <div class="actions"><button class="btn" onclick="rerunWideband()">Re-run wideband</button></div>`;
 }
 
 function trimBarChart(bins, maxAbs) {
@@ -1845,7 +1880,7 @@ function trimBarChart(bins, maxAbs) {
       const y = 18 + i * rowH, len = Math.abs(b.avgTotal) * scale;
       const x = b.avgTotal >= 0 ? mid : mid - len;
       return `<g${b.enoughData ? "" : ` class="lowdata"`}>
-        <text x="${mid - 210}" y="${y + 11}" text-anchor="start">${b.from}</text>
+        <text x="${mid - 290}" y="${y + 11}" text-anchor="start">${b.from}</text>
         <rect x="${x}" y="${y + 3}" width="${Math.max(len, 1)}" height="12" rx="4"
               fill="${b.avgTotal >= 0 ? TRIM_POS : TRIM_NEG}"/>
         <text class="val" x="${b.avgTotal >= 0 ? x + len + 6 : x - 6}" y="${y + 13}"

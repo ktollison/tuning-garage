@@ -40,6 +40,7 @@ const PATTERNS = {
   // PCM supply voltage. Collapsing toward 0 V is the key going off — the one
   // unambiguous sign the rest of the row is no longer the PCM's live data.
   moduleVoltage: [/control\s*module\s*volt/i, /\b(pcm|ecm|ecu)\s*volt/i, /\b(battery|system|ignition)\s*volt/i],
+  fuelPressure: [/fuel\s*(rail\s*)?press/i],
   spark:       [/spark\s*adv/i, /ignition\s*timing/i, /timing\s*adv/i],
   // HP Tuners writes the noun first ("Equivalence Ratio Commanded"), so match
   // both word orders rather than assuming "commanded" comes first.
@@ -61,6 +62,21 @@ const PATTERNS = {
 // conversion is fuel-dependent and must never be hard-coded to gasoline.
 // These convert lambda to AFR for DISPLAY only. They no longer drive any input
 // conversion — see resolveStoichs below for why that mattered.
+// What counts as lean, unless the user sets their own
+export const LEAN_DEFAULTS = { marginPct: 3, limitLambda: 1.0, wotTps: 80 };
+export const MIN_SAMPLES = 20;      // a bin with fewer gets no suggestion
+
+// λ is always written with at least two decimals: "λ 1" reads like a count
+export const lambdaText = t => String(t).replace(/λ (\d+(?:\.\d)?)(?!\d|\.\d)/g, (_, v) => `λ ${Number(v).toFixed(2)}`);
+
+// What each channel role is called wherever a person reads it
+export const ROLE_NAMES = {
+  time: "Time", rpm: "Engine speed", mafHz: "MAF frequency", mafGs: "Mass airflow", ltft: "Long-term fuel trim", stft: "Short-term fuel trim",
+  ect: "Coolant temperature", iat: "Intake air temperature", tps: "Throttle position", map: "Manifold pressure", load: "Load",
+  dynAir: "Dynamic airflow", closedLoop: "Loop status", pe: "Power enrichment flag", knockRetard: "Knock retard", spark: "Spark advance",
+  injectorPw: "Injector pulse width", moduleVoltage: "Module voltage", commandedAfr: "Commanded mixture", widebandAfr: "Wideband", fuelPressure: "Fuel pressure",
+};
+
 export const FUELS = {
   gasoline: { label: "Gasoline (E0)", stoich: 14.7 },
   e10:      { label: "Pump gas (E10)", stoich: 14.08 },
@@ -649,18 +665,16 @@ export const WIDEBAND_DELAY = {
 export function delaySummary(d) {
   if (!d) return "";
   if (d.manual) return d.ms
-    ? `Wideband delay: ${d.ms} ms, set manually — measured λ is paired with commanded λ from ${d.ms} ms earlier.`
-    : "Wideband delay: compensation turned off (set to 0) — measured and commanded λ are compared on the same row.";
-  if (d.ms === null) return `Wideband delay: not measured — ${d.reason}. Not compensated, so the first moments of each step into enrichment can read lean. Set it by hand if you know it.`;
-  const pm = d.plusMinusMs ? ` ± ${d.plusMinusMs} ms` : "";
-  const how = `from ${d.events} steps into enrichment (each ${d.rangeMs[0]}–${d.rangeMs[1]} ms)`;
-  if (d.tooLong) return `Wideband delay: ${d.ms} ms${pm}, measured ${how} — too long to be taken for sensor delay. Either the sensor is slow, or the engine really runs lean at the start of every enrichment. Not compensated, so nothing is hidden: set the delay by hand only if you know the sensor is that slow.`;
+    ? `Wideband delay: ${d.ms} ms, set by hand. Each row is paired with the wideband reading ${d.ms} ms later.`
+    : "Wideband delay: compensation is off (set to 0). Measured and commanded λ are compared on the same row.";
+  if (d.ms === null) return `Wideband delay: not measured, because ${d.reason}. Not compensated, so the first moments of each step into enrichment can read lean. Set it by hand if you know it.`;
+  const what = `Wideband delay: ${d.ms} ms${d.plusMinusMs ? ` ± ${d.plusMinusMs} ms` : ""}, measured from ${d.events} steps into enrichment (each ${d.rangeMs[0]}–${d.rangeMs[1]} ms).`;
+  if (d.tooLong) return `${what} That is too long for sensor delay. Either the sensor is slow, or the engine really runs lean at the start of every enrichment. Not compensated, so nothing is hidden. Set it by hand only if you know the sensor is that slow.`;
+  const small = d.belowResolution ? " That is too small to tell from zero in this log, so it cannot explain a lean reading that lasts longer." : "";
   const applied = d.applied
-    ? ` Each row is paired with the wideband reading ${d.applied} ms later${d.applied !== d.ms ? " — less than the delay, because commanded λ is held between its samples and so already runs late on the rows" : ""}, so a step into enrichment is not read as lean while the sensor catches up.`
+    ? ` Each row is paired with the wideband reading ${d.applied} ms later, so a step into enrichment does not read lean while the sensor catches up.${d.applied !== d.ms ? " The shift is shorter than the delay because commanded λ is logged less often and already runs late." : ""}`
     : " No shift is needed to line the rows up.";
-  return d.belowResolution
-    ? `Wideband delay: ${d.ms} ms${pm}, measured ${how} — too small to tell from zero at this log's commanded-λ logging rate, so it cannot explain a lean reading that lasts longer than that.${applied}`
-    : `Wideband delay: ${d.ms} ms${pm}, measured ${how}.${applied}`;
+  return what + small + applied;
 }
 
 export function estimateWidebandDelay(parsed, ch, scales, stoichs, opts = {}, cmdIntervalSec = 0) {
@@ -962,7 +976,7 @@ export function detectScale(header, sampleValues) {
   const vals = sampleValues.filter(Number.isFinite);
   if (!vals.length) return { scale: null, basis: "no numeric samples" };
   const med = vals.slice().sort((a, b) => a - b)[Math.floor(vals.length / 2)];
-  if (med > 5) return { scale: "afr", basis: `inferred from magnitude (median ${med.toFixed(2)})` };
+  if (med > 5) return { scale: "afr", basis: `from the size of the values, median ${med.toFixed(2)}` };
   return { scale: "ratio-ambiguous", basis: `values near 1.0 (median ${med.toFixed(3)}) — could be lambda or EQ; assuming lambda`, assumedLambda: true };
 }
 
@@ -1023,17 +1037,28 @@ export function resolveStoichs(parsed, ch, opts = {}) {
         basis: `derived from ${ratios.length} closed-loop samples: commanded AFR / commanded λ` } };
     }
   }
-  // Otherwise: closed-loop cruise dominates any normal log, and in closed loop
-  // the PCM commands exactly stoich — so the most common commanded AFR IS the
-  // stoich. Required to be a clear majority, or it is not that plateau.
-  const vals = sample(afr.i);
+  // Otherwise: in closed loop the PCM commands exactly stoich, so the most
+  // common commanded AFR there IS the stoich. Only rows that can be closed loop
+  // count. Taken over the whole log, a short log that was mostly a pull gave
+  // the pull's own 12.5 as "stoich", so the target read as λ 1.00 and an engine
+  // 7 % lean of it raised nothing.
+  const loop = makeLoopReader(parsed, ch), hasTps = ch.tps !== undefined, hasPe = ch.pe !== undefined;
+  if (!loop && !hasTps && !hasPe) return { wb, pcm: null };   // nothing tells cruise from a pull
+  const vals = parsed.rows.filter(r => {
+    const rpm = num(r, ch.rpm), tps = num(r, ch.tps);
+    return !(rpm !== null && rpm < 400) && !(hasPe && isOn(r[ch.pe])) && !(tps !== null && tps >= 50)
+      && !(loop && loop(r)?.closed === false);
+  }).map(r => num(r, afr.i)).filter(v => v !== null);
   if (vals.length >= 20) {
     const counts = new Map();
     for (const v of vals) { const k = v.toFixed(2); counts.set(k, (counts.get(k) || 0) + 1); }
     const [mode, n] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-    if (n / vals.length >= 0.4)
+    // Nothing is commanded leaner than stoich for long, so if a leaner value
+    // is common this plateau is enrichment, not stoich.
+    const leaner = sample(afr.i).filter(v => v > +mode * 1.03).length;
+    if (n / vals.length >= 0.4 && leaner < vals.length * 0.1)
       return { wb, pcm: { value: +mode,
-        basis: `inferred: ${(100 * n / vals.length).toFixed(0)}% of commanded AFR sits at ${mode}, the closed-loop plateau` } };
+        basis: `inferred: ${(100 * n / vals.length).toFixed(0)}% of commanded AFR outside enrichment sits at ${mode}, the closed-loop plateau` } };
   }
   return { wb, pcm: null };                    // refuse rather than assume 14.7
 }
@@ -1092,10 +1117,10 @@ function resolveCommandedRatio(parsed, ch, s) {
   return s;
 }
 
-// the upstream narrowband O2 sensors, in volts
-const narrowbands = parsed => parsed.headers.map((h, i) => ({ h, i }))
-  .filter(({ h }) => /\bo2\b/i.test(h) && /(b(ank)?\s*[12]\s*s(ensor)?\s*1)\b|b[12]s1/i.test(h) && detectUnit(h)?.unit === "V")
-  .map(({ i }) => i);
+// the upstream narrowband O2 sensors, read in volts whether logged in V or mV
+const narrowbands = parsed => parsed.headers.map((header, i) => ({ header, i, unit: detectUnit(header)?.unit }))
+  .filter(({ header, unit }) => /\bo2\b/i.test(header) && /(b(ank)?\s*[12]\s*s(ensor)?\s*1)\b|b[12]s1/i.test(header) && (unit === "V" || unit === "mV"))
+  .map(({ header, i, unit }) => ({ header, read: row => { const v = num(row, i); return v === null ? null : unit === "mV" ? v / 1000 : v; } }));
 
 function resolveWidebandRatio(parsed, ch, s, cmdScale, opts) {
   const x = ch.widebandAfr;
@@ -1105,7 +1130,7 @@ function resolveWidebandRatio(parsed, ch, s, cmdScale, opts) {
     const hi = [], lo = [];
     for (const r of parsed.rows) {
       const v = num(r, x);
-      const volts = o2.map(i => num(r, i)).filter(w => w !== null);
+      const volts = o2.map(s => s.read(r)).filter(w => w !== null);
       if (v === null || !plausible(v) || !volts.length) continue;
       const o = mean(volts);
       if (o > 0.6) hi.push(v); else if (o < 0.3) lo.push(v);
@@ -1221,7 +1246,7 @@ export function checkMixtureSetup(parsed, ch, scales, stoichs, opts = {}) {
     if (!judged && o2.length) {
       const hi = [], lo = [];
       for (const r of parsed.rows) {
-        const w = reader.read(r), v = o2.map(i => num(r, i)).filter(x => x !== null);
+        const w = reader.read(r), v = o2.map(s => s.read(r)).filter(x => x !== null);
         if (w === null || !v.length || !running(r)) continue;
         const o = avg(v);
         if (o > 0.6) hi.push(w); else if (o < 0.3) lo.push(w);
@@ -1249,27 +1274,36 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
   // hurt an engine — passed it, and the UI showed a green checkmark. Lean OF
   // TARGET is what matters, so that is the primary test; the absolute limit
   // stays as a backstop for when no commanded channel was logged.
-  const leanLimit = opts.wotLeanLambda ?? 1.0;      // absolute backstop, λ
-  const leanMargin = opts.wotLeanMarginPct ?? 3;    // % leaner than commanded
-  const wotTps = opts.wotTps ?? 80;                 // % throttle counted as WOT
+  const leanLimit = opts.wotLeanLambda ?? LEAN_DEFAULTS.limitLambda;      // absolute backstop, λ
+  const leanMargin = opts.wotLeanMarginPct ?? LEAN_DEFAULTS.marginPct;    // % leaner than commanded
+  const wotTps = opts.wotTps ?? LEAN_DEFAULTS.wotTps;                 // % throttle counted as WOT
 
   const wotByRpm = new Map();
   let wotSamples = 0, wotCompared = 0, leanWotSamples = 0, worstWot = null;
   const leanRuns = [];
   const clPairs = [];
   const loop = makeLoopReader(parsed, ch);
-  const isWarmup = makeWarmupTest(parsed, ch, channelUnits, opts);
+  const load = makeLoadTest(parsed, ch, channelUnits, { ...opts, scales });
   const wbReader = makeWidebandReader(parsed, ch, wbScale.scale, stoichs.wb.value, opts);
   let warmupExcluded = 0;
+  const leanMafHz = [];      // where on the MAF table the lean samples sat
   const clProxy = ch.closedLoop === undefined && cmdIdx !== undefined
     && (cmdScale.scale === "lambda" || cmdScale.scale === "eq" || cmdScale.scale === "afr");
 
   for (const row of parsed.rows) {
     const wb = wbReader.read(row);
     if (wb === null) continue;
-    const cmd = cmdIdx === undefined ? null : toLambda(num(row, cmdIdx), cmdScale.scale, stoichs.pcm?.value);
-    const tps = num(row, ch.tps);
-    const rpm = num(row, ch.rpm);
+    // Power enrichment is the region that matters, whatever the throttle says.
+    // Requiring TPS >= 80% or a PE flag found ZERO qualifying samples on a real
+    // log with no PE channel and a 72.9% throttle peak — while 9 cells ran more
+    // than 3% lean of commanded, up to +8.8%. Commanding richer than stoich IS
+    // enrichment; used only when there is no working PE flag, and disclosed.
+    // Fuel System Status narrows it: rich while closed loop is a transition
+    // artefact, and rich in "OL - Not Ready" is warm-up enrichment — 549 rows
+    // of one real log were cold start, judged as if they were a WOT pull.
+    const L = load.test(row), { cmd, tps, rpm } = L, atWot = L.enrich;
+    if (L.warmup) warmupExcluded++;
+    if (rpm !== null && rpm < 400) continue;      // engine not running: the sensor reads air
     const pe = ch.pe !== undefined && isOn(row[ch.pe]);
     const status = loop ? loop(row) : null;
     // With no Fuel System Status channel, commanding stoichiometric IS the
@@ -1277,20 +1311,6 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
     // to the narrowband. Reported as an inference, never assumed silently.
     const cl = loop ? (status ? trimsValid(status) : null)
       : (clProxy && cmd !== null ? Math.abs(cmd - 1) <= 0.01 : null);
-    // Power enrichment is the region that matters, whatever the throttle says.
-    // Requiring TPS >= 80% or a PE flag found ZERO qualifying samples on a real
-    // log with no PE channel and a 72.9% throttle peak — while 9 cells ran more
-    // than 3% lean of commanded, up to +8.8%. Commanding richer than stoich IS
-    // enrichment; used only when there is no real PE flag, and disclosed.
-    // Fuel System Status narrows it: rich while closed loop is a transition
-    // artefact, and rich in "OL - Not Ready" is warm-up enrichment — 549 rows
-    // of one real log were cold start, judged as if they were a WOT pull.
-    let enrichCommanded = ch.pe === undefined && cmd !== null && cmd < 0.98;
-    if (enrichCommanded && status && (status.closed || isWarmup(status, row))) {
-      enrichCommanded = false;
-      if (!status.closed) warmupExcluded++;
-    }
-    const atWot = pe || (tps !== null && tps >= wotTps) || enrichCommanded;
 
     if (atWot && rpm !== null) {
       // This is the region trims can't see and where lean actually hurts.
@@ -1307,6 +1327,8 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
       wotSamples++;
       if (wb > leanLimit || (cmd !== null && wb > cmd * (1 + leanMargin / 100))) {
         leanWotSamples++;
+        const hz = num(row, ch.mafHz);
+        if (hz !== null) leanMafHz.push(hz);
         // contiguous lean samples (gaps under 1 s) form one run, for the timeline
         const t = num(row, ch.time ?? parsed.timeIdx);
         const last = leanRuns.at(-1);
@@ -1367,6 +1389,7 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
     pcmStoichMissing: cmdScale?.scale === "afr" && !stoichs.pcm,
     worstWot,
     leanRuns,
+    leanMafHz,
     sensorInvalid: wbReader.stats,
     delay: opts.widebandDelay || { ms: wbReader.delayMs, applied: wbReader.delayMs, basis: wbReader.delayMs ? "set by the caller" : "not compensated" },
     wot,
@@ -1376,7 +1399,6 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
       : clProxy ? `inferred: commanded mixture within 1% of stoichiometric (“${parsed.headers[cmdIdx]}”) — no Fuel System Status channel was logged`
       : null,
     units: { lambda: "λ (1.00 = stoich, below 1 rich)", afr: `AFR (stoich ${fuel.stoich} for ${fuel.label})`, error: "%" },
-    note: "Lambda is the comparison basis; AFR is derived using the selected fuel's stoichiometric ratio. Draft readings — confirm the wideband's scale and your fuel before acting on them.",
   };
 }
 
@@ -1537,10 +1559,8 @@ export function analyzeSpark(parsed, ch, channelUnits, opts = {}) {
       .sort((a, b) => b.max - a.max)
       .map(c => ({ rpm: c.x, load: c.y, maxKr: c.max, delta: c.suggestedSparkDelta,
                    samples: c.hits, iat: c.iatWhileKnocking, iatSuspect: c.iatSuspect, advice: c.advice })),
-    blendCaveat: "Logged spark advance is the PCM's blend of the High and Low Octane tables, weighted by the knock learn factor — a single logged figure cannot be attributed to one table. Subtractions target the High Octane table because that is where the procedure applies them; verify against your own calibration.",
     sparkMap: sparkCells.size ? { cells: sparkList, ...axes(sparkList), valueUnit: "° crank (average advance)" } : null,
     units: { kr: "° crank", spark: "° crank", load: yRole ? (channelUnits[yRole]?.unit ?? "unit not stated") : null },
-    note: "Knock-retard cells show the MAXIMUM in each cell, not the average — a single hard event matters more than a quiet average. Draft readings.",
   };
 }
 
@@ -1617,7 +1637,7 @@ export function analyzePulls(parsed, ch, channelUnits, opts = {}) {
   // --- measure them
   const scales = opts.scales || resolveScales(parsed, ch, opts);
   const stoichs = resolveStoichs(parsed, ch, opts);
-  const margin = opts.wotLeanMarginPct ?? 3, limit = opts.wotLeanLambda ?? 1.0;
+  const margin = opts.wotLeanMarginPct ?? LEAN_DEFAULTS.marginPct, limit = opts.wotLeanLambda ?? LEAN_DEFAULTS.limitLambda;
   const hasWb = ch.widebandAfr !== undefined, hasCmd = ch.commandedAfr !== undefined, hasKr = ch.knockRetard !== undefined;
   const reader = hasWb ? makeWidebandReader(parsed, ch, scales.wb?.scale, stoichs.wb?.value, opts) : null;
   const toKpa = loadToKpa(channelUnits, "map");
@@ -1696,7 +1716,7 @@ export function analyzePulls(parsed, ch, channelUnits, opts = {}) {
     const dutyPct = tot.duty ? r1(tot.duty.pct, 1) : null;
     const sec = r1(s.sec, 1);
     const findings = [];
-    const add = (level, text) => findings.push({ level, text });
+    const add = (level, text) => findings.push({ level, text: lambdaText(text) });
     const D = P.dutyWarnPct;
 
     if (!hasKr || !tot.krSeen) add("warn", "Knock was not logged, so nothing here shows whether this pull knocked.");
@@ -1706,6 +1726,7 @@ export function analyzePulls(parsed, ch, channelUnits, opts = {}) {
     if (tot.lean) add("bad", `Lean: ${tot.lean} of ${tot.measured} samples more than ${margin} % leaner than commanded, or leaner than λ ${limit}. Worst λ ${tot.worst.lambda}${tot.worst.commanded !== null ? ` against λ ${tot.worst.commanded} commanded` : ""} at ${tot.worst.rpm} RPM.`);
     else if (!tot.measured) add("warn", `Mixture NOT checked: ${hasWb ? "the wideband gave no usable reading during this pull" : "no wideband in this log"}.`);
     else if (!tot.compared) add("warn", `Mixture NOT checked against commanded: no usable commanded mixture. No sample was leaner than λ ${limit}, which does not show the engine is on target.`);
+    else if (tot.compared < tot.rows * SAFETY.minCoverage) add("warn", `Mixture only partly checked: ${tot.compared} of ${tot.rows} samples could be compared with commanded. None of those was lean, but the rest is unknown.`);
     else add("ok", `No sample ran more than ${margin} % leaner than commanded (${tot.compared} of ${tot.rows} compared).`);
 
     if (tot.cmdSeen && tot.richAt === null) add("warn", "The PCM never commanded a rich mixture during this pull. Check the power-enrichment enable settings.");
@@ -1748,8 +1769,324 @@ export function analyzePulls(parsed, ch, channelUnits, opts = {}) {
     definition, definitionText: defText, dutyWarnPct: P.dutyWarnPct, dutyReason,
     iatUnit: channelUnits.iat?.unit ?? null,
     units: { mixture: "λ", error: "% leaner than commanded (positive = lean)", kr: "° crank", spark: "° crank", duty: "%", rpm: "RPM", map: "kPa" },
-    note: "Duty cycle = pulse width (ms) × RPM ÷ 1200, which assumes a four-stroke with one injection per cycle (sequential). It is the highest in each band, from the harder-worked bank, using pulse width as logged: if that channel leaves out the injector's opening time, the true figure is higher. Draft readings.",
   };
+}
+
+// ---------- safety checks ----------
+// Every way this app knows that an engine can be lean, or can LOOK safe when
+// nothing was measuring it, in one list. Each check ends as an alert, a
+// warning, clear, or "unchecked" with the reason: a check that could not run is
+// never shown as a pass. USER-GUIDE.md documents every title here, and
+// scripts/test/safety.test.mjs fails if one is missing there or never fires.
+export const SAFETY_CHECKS = [
+  { id: "lean",            title: "Lean in enrichment",
+    asks: "Did the engine get less fuel than the PCM asked for in enrichment?" },
+  { id: "lean-load",       title: "Lean at high load outside enrichment",
+    asks: "Was it lean at full load before enrichment came on?" },
+  { id: "command",         title: "PCM commanding too lean at full load",
+    asks: "Does the tune itself ask for enough fuel at full load?" },
+  { id: "coverage",        title: "Enrichment with no mixture reading",
+    asks: "Was a wideband watching during enrichment, with a target to compare?" },
+  { id: "narrowband",      title: "Narrowband O2 lean under load",
+    asks: "Did the factory O2 sensors go lean while the PCM asked for rich?" },
+  { id: "second-wideband", title: "Second wideband reading lean",
+    asks: "Does another wideband, perhaps on the other bank, see lean?" },
+  { id: "too-rich",        title: "Wideband reading implausibly rich",
+    asks: "Is the wideband too rich to believe? A failed sensor can look like that." },
+  { id: "stuck",           title: "Wideband not moving",
+    asks: "Is the wideband alive? A working one always moves a little." },
+  { id: "setup",           title: "Mixture setup in doubt",
+    asks: "Do the scales and stoich in use agree with the log?" },
+  { id: "limits",          title: "Lean limits loosened",
+    asks: "Are the lean warnings as sensitive as they should be?" },
+  { id: "trim-lean",       title: "Large positive fuel trims",
+    asks: "How lean would it be if the PCM were not correcting?" },
+  { id: "ltft-stuck",      title: "Long-term trim not moving",
+    asks: "Is the PCM learning, or does the channel not report?" },
+  { id: "bank-split",      title: "One bank leaner than the other",
+    asks: "Does one side of the engine need more fuel than the other?" },
+  { id: "maf-conflict",    title: "MAF suggestion would lean out enrichment",
+    asks: "Would following the trims make full load leaner?" },
+  { id: "duty",            title: "Injector duty cycle too high",
+    asks: "Are the injectors close to running out of time?" },
+  { id: "fuel-pressure",   title: "Fuel pressure falling under load",
+    asks: "Can the pump keep up under load?" },
+];
+// "Lean in enrichment" mid-sentence, but "PCM" and "MAF" stay capitals
+const midSentence = s => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+export const SAFETY = {
+  runningRpm: 1000,       // load checks start here: cranking and key-on read atmospheric manifold pressure
+  fullLoadKpa: 90,        // manifold pressure that counts as full load whatever the throttle says
+  maxCommanded: 0.95,     // λ; a PCM asking for less fuel than this at full load is the fault
+  commandSec: 1,          // for at least this long (enrichment may be delayed on purpose)
+  o2LeanVolts: 0.45,      // a narrowband below this reads leaner than stoichiometric
+  o2SettleSec: 0.3,       // after enrichment begins: the exhaust has to arrive
+  o2WarnSec: 0.2, o2AlertSec: 1,
+  o2MinKpa: 60,           // below this the throttle is closing and fuel may be cut on purpose
+  ltftRows: 100, ltftSec: 60,
+  minCoverage: 0.8,       // share of enrichment rows that must carry a reading
+  minRows: 5,
+  leanRows: 3,            // lean samples before full load outside enrichment, or a second wideband, is called lean
+  conflictPct: 1,         // a trim suggestion taking out this much fuel or more can conflict with lean enrichment
+  tooRichPct: 15,         // measured this much richer than commanded…
+  tooRichLambda: 0.72,    // …or, with nothing commanded, richer than this
+  tooRichRows: 5,
+  stuckSec: 10,           // the very same wideband reading for this long while RPM moves
+  stuckRpmRange: 200,
+  looseMarginPct: 5, looseLambda: 1.0, looseTps: 90,
+  trimWarnPct: 10, trimAlertPct: 20,
+  bankSplitPct: 8,
+  conflictRows: 3,        // lean samples in a MAF bin before its "take fuel out" suggestion is blocked
+  dutyPct: PULL.dutyWarnPct, dutyRows: 3,
+  pressureDropPct: 10, pressureRows: 3,
+  diPsi: 150,             // above this it is a direct-injection rail, whose pressure is meant to vary
+};
+
+// Which rows are enrichment or full load. One definition, used by the wideband
+// section and by every check below, so they cannot disagree about what counts.
+export function makeLoadTest(parsed, ch, channelUnits, opts = {}) {
+  const S = { ...SAFETY, ...(opts.safety || {}) };
+  const scales = opts.scales || resolveScales(parsed, ch, opts);
+  const stoichs = resolveStoichs(parsed, ch, opts);
+  const wotTps = opts.wotTps ?? LEAN_DEFAULTS.wotTps;
+  const toKpa = loadToKpa(channelUnits, "map");
+  const loop = makeLoopReader(parsed, ch);
+  const isWarmup = makeWarmupTest(parsed, ch, channelUnits, opts);
+  const ti = ch.time ?? parsed.timeIdx;
+  const command = row => (ch.commandedAfr === undefined ? null : toLambda(num(row, ch.commandedAfr), scales.cmd?.scale, stoichs.pcm?.value));
+  // Rich while the status says closed loop is a transition artefact — for a
+  // moment. Held for a second or more, the status channel is wrong, and
+  // believing it would skip the lean check on the whole pull.
+  const closedButRich = new Set();
+  if (loop) {
+    let run = [];
+    const flush = () => { if (run.length && num(run.at(-1), ti) - num(run[0], ti) >= 1) run.forEach(r => closedButRich.add(r)); run = []; };
+    for (const row of parsed.rows) {
+      const c = command(row);
+      if (c !== null && c < 0.95 && loop(row)?.closed) run.push(row); else flush();
+    }
+    flush();
+  }
+  const test = row => {
+    const rpm = num(row, ch.rpm), tps = num(row, ch.tps), cmd = command(row);
+    const out = { rpm, tps, cmd, enrich: false, fullLoad: false, warmup: false };
+    // engine not turning: the sensor reads air and a foot on the floor is not a pull
+    if (rpm === null || rpm < 400) return out;
+    const status = loop ? loop(row) : null;
+    const pe = ch.pe !== undefined && isOn(row[ch.pe]);
+    let byCommand = (ch.pe === undefined || opts.peUnreliable) && cmd !== null && cmd < 0.98;
+    if (byCommand && status && !closedButRich.has(row)) {
+      const warm = isWarmup(status, row);
+      if (status.closed || warm) { byCommand = false; out.warmup = warm && !status.closed; }
+    }
+    const wide = tps !== null && tps >= wotTps;
+    out.enrich = pe || wide || byCommand;
+    const map = toKpa ? num(row, ch.map) : null;
+    out.fullLoad = rpm >= S.runningRpm && (wide || (map !== null && toKpa(map) >= S.fullLoadKpa));
+    return out;
+  };
+  return { test, closedButRich: closedButRich.size, scales, stoichs, wotTps };
+}
+
+export function safetyChecks(parsed, ch, channelUnits, { opts = {}, wideband, filtered, mafBins, injectorPwColumns = [], otherWidebands = [] } = {}) {
+  const S = { ...SAFETY, ...(opts.safety || {}) };
+  const found = new Map();
+  const set = (id, status, text) => found.set(id, { id, title: SAFETY_CHECKS.find(c => c.id === id).title, asks: SAFETY_CHECKS.find(c => c.id === id).asks, status, text: lambdaText(text) });
+  const ti = ch.time ?? parsed.timeIdx;
+  const load = makeLoadTest(parsed, ch, channelUnits, opts);
+  const hasWb = !!wideband?.present, hasCmd = ch.commandedAfr !== undefined;
+  const reader = hasWb ? makeWidebandReader(parsed, ch, load.scales.wb?.scale, load.stoichs.wb?.value, opts) : null;
+  const margin = opts.wotLeanMarginPct ?? LEAN_DEFAULTS.marginPct, limit = opts.wotLeanLambda ?? LEAN_DEFAULTS.limitLambda;
+  const pct = (v, d = 1) => `${v > 0 ? "+" : ""}${+v.toFixed(d)} %`;
+  const noWb = "no wideband in this log";
+
+  // one walk over the log, collecting what the checks need
+  const hot = { rows: 0, measured: 0, compared: 0, rich: 0, worstRich: null, lean: 0, worstLean: null, full: 0 };
+  const cmdRuns = []; let cmdRun = null;
+  const flat = { v: null, t0: null, t1: null, lo: Infinity, hi: -Infinity }; let stuck = null;
+  const closeFlat = () => {
+    const sec = flat.t1 - flat.t0;
+    if (flat.v !== null && sec >= S.stuckSec && flat.hi - flat.lo >= S.stuckRpmRange && (!stuck || sec > stuck.sec)) stuck = { sec, t: flat.t0, v: flat.v };
+  };
+  const nb = narrowbands(parsed).map(o => ({ ...o, rows: 0, t0: null, t1: null, best: null, sawRich: false }));
+  const mapKpa = loadToKpa(channelUnits, "map");
+  let richSince = null;
+  const duty = { rows: 0, over: 0, peak: null }, fp = { easy: [], hard: [] };
+  for (const row of parsed.rows) {
+    const t = num(row, ti), L = load.test(row);
+    if (L.rpm === null || L.rpm < 400) continue;
+    const wb = reader ? reader.read(row) : null, busy = L.enrich || L.fullLoad;
+    // A narrowband cannot say how rich, but in enrichment it must never read
+    // lean — and it needs no wideband to say so.
+    const asksRich = L.enrich && L.rpm >= S.runningRpm && (L.cmd === null ? L.tps !== null && L.tps >= load.wotTps : L.cmd < S.maxCommanded);
+    richSince = asksRich ? richSince ?? t : null;
+    const kpa = mapKpa && num(row, ch.map) !== null ? mapKpa(num(row, ch.map)) : null;
+    const judge = asksRich && t - richSince >= S.o2SettleSec && (kpa === null ? L.tps !== null && L.tps >= load.wotTps : kpa >= S.o2MinKpa);
+    for (const o of nb) {
+      const v = o.read(row);
+      if (v > 0.6) o.sawRich = true;
+      if (judge && v !== null) o.rows++;
+      if (!judge || v === null || v >= S.o2LeanVolts) { o.t0 = null; continue; }
+      if (o.t0 === null) Object.assign(o, { t0: t, min: v, kpa, rpm: L.rpm });
+      o.min = Math.min(o.min, v);
+      if (!o.best || t - o.t0 > o.best.sec) o.best = { sec: t - o.t0, t: o.t0, min: o.min, rpm: o.rpm, kpa: o.kpa };
+    }
+    if (busy) {
+      hot.rows++;
+      if (L.fullLoad) hot.full++;
+      if (wb !== null) {
+        hot.measured++;
+        if (L.cmd !== null) hot.compared++;
+        if (L.cmd !== null ? wb < L.cmd * (1 - S.tooRichPct / 100) : wb < S.tooRichLambda) { hot.rich++; if (!hot.worstRich || wb < hot.worstRich.wb) hot.worstRich = { wb, cmd: L.cmd, rpm: L.rpm }; }
+        // closed loop swings around λ 1.00, so here the margin applies to the limit too
+        if (!L.enrich && wb > (L.cmd ?? limit) * (1 + margin / 100)) { hot.lean++; if (!hot.worstLean || wb > hot.worstLean.wb) hot.worstLean = { wb, cmd: L.cmd, rpm: L.rpm }; }
+      }
+    }
+    if (L.fullLoad && L.cmd !== null && L.cmd > S.maxCommanded && t !== null) {
+      if (cmdRun && t - cmdRun.t1 <= 0.5) { cmdRun.t1 = t; cmdRun.max = Math.max(cmdRun.max, L.cmd); } else cmdRuns.push(cmdRun = { t0: t, t1: t, max: L.cmd, rpm: L.rpm });
+    } else if (L.cmd !== null) cmdRun = null;
+    // the raw column: compensation would shift a flat stretch, not change it
+    const rawWb = hasWb ? num(row, ch.widebandAfr) : null;
+    if (rawWb !== null && t !== null) {
+      if (rawWb !== flat.v) { closeFlat(); Object.assign(flat, { v: rawWb, t0: t, t1: t, lo: L.rpm, hi: L.rpm }); }
+      else { flat.t1 = t; flat.lo = Math.min(flat.lo, L.rpm); flat.hi = Math.max(flat.hi, L.rpm); }
+    }
+    if (L.rpm >= S.runningRpm) {
+      const d = Math.max(-1, ...injectorPwColumns.map(c => num(row, c)).filter(v => v !== null && v >= 0).map(ms => ms * L.rpm / 1200));
+      if (d >= 0) { duty.rows++; if (d > S.dutyPct) duty.over++; if (!duty.peak || d > duty.peak.d) duty.peak = { d, rpm: L.rpm }; }
+      const p = num(row, ch.fuelPressure);
+      if (p !== null) (busy ? fp.hard : fp.easy).push(p);
+    }
+  }
+  closeFlat();
+
+  // --- the mixture itself
+  if (!hasWb) for (const id of ["lean", "lean-load", "too-rich", "stuck"]) set(id, "unchecked", noWb);
+  else {
+    const w = wideband;
+    if (w.leanWotSamples) set("lean", "alert", `${w.leanWotSamples} of ${w.wotSamples} enrichment samples ran more than ${margin} % leaner than commanded, or leaner than λ ${limit}. Leanest λ ${w.worstWot.lambda}${w.worstWot.commanded !== null ? ` against λ ${w.worstWot.commanded} commanded` : ""} at ${Math.round(w.worstWot.rpm)} RPM. Stop and find the cause before driving it hard or adding timing.`);
+    else if (!w.wotSamples) set("lean", "unchecked", "no enrichment or wide-open throttle with a wideband reading in this log");
+    else if (!w.wotCompared) set("lean", "unchecked", `nothing could be compared with commanded; only that no sample was leaner than λ ${limit}`);
+    else set("lean", "clear", `${w.wotCompared} samples compared, none lean`);
+
+    if (hot.lean >= S.leanRows) set("lean-load", "alert", `${hot.lean} samples at full load (wide-open throttle or ${S.fullLoadKpa} kPa and above) were lean while the PCM was not in enrichment. Leanest λ ${hot.worstLean.wb.toFixed(3)}${hot.worstLean.cmd !== null ? ` against λ ${hot.worstLean.cmd.toFixed(3)} commanded` : ""} at ${Math.round(hot.worstLean.rpm)} RPM.`);
+    else set("lean-load", hot.full ? "clear" : "unchecked", hot.full ? "none found" : "no full load in this log");
+
+    if (hot.rich >= S.tooRichRows) set("too-rich", "warn", `${hot.rich} enrichment or full-load samples read more than ${S.tooRichPct} % richer than commanded (richest λ ${hot.worstRich.wb.toFixed(3)}${hot.worstRich.cmd !== null ? ` against λ ${hot.worstRich.cmd.toFixed(3)}` : ""}). A sensor at its rich stop, a wiring fault or a wrong scale reads like this, and would hide a lean engine. Do not take it as proof of a safe mixture.`);
+    else set("too-rich", hot.measured ? "clear" : "unchecked", hot.measured ? "none found" : "no enrichment or full load with a wideband reading in this log");
+
+    if (stuck) set("stuck", "alert", `The wideband gave exactly the same reading (${+stuck.v.toFixed(3)}) for ${stuck.sec.toFixed(1)} s from ${stuck.t.toFixed(1)} s while engine speed changed. A working sensor never sits still. Figures from that stretch, lean or rich, mean nothing.`);
+    else set("stuck", "clear", "the reading moves");
+  }
+
+  const leanO2 = nb.filter(o => o.best && o.best.sec >= S.o2WarnSec).sort((a, b) => b.best.sec - a.best.sec);
+  if (!nb.length) set("narrowband", "unchecked", "no upstream O2 sensor voltage in this log");
+  else if (!nb.some(o => o.rows)) set("narrowband", "unchecked", "no loaded enrichment long enough to judge");
+  else if (leanO2.length) set("narrowband", leanO2[0].best.sec >= S.o2AlertSec ? "alert" : "warn", leanO2.map(o => `“${o.header}” fell to ${o.best.min.toFixed(3)} V for ${o.best.sec.toFixed(1)} s from ${o.best.t.toFixed(1)} s (${Math.round(o.best.rpm)} RPM${o.best.kpa !== null ? `, ${Math.round(o.best.kpa)} kPa` : ""})${o.sawRich ? "" : ", and it never read rich anywhere in the log, so the sensor may be dead"}.`).join(" ") + ` Below ${S.o2LeanVolts} V means leaner than stoichiometric while the PCM was asking for rich. A moment after the throttle snaps open points at transient fuelling; longer points at fuel delivery or a misfire.`);
+  else set("narrowband", "clear", "rich throughout. This only rules out leaner than λ 1.00, not lean of commanded");
+
+  // --- was anything watching?
+  const share = n => Math.round(100 * n / hot.rows);
+  if (hot.rows < S.minRows) set("coverage", "unchecked", "no enrichment or full load in this log");
+  else if (!hasWb) set("coverage", "warn", `This log has ${hot.rows} enrichment or full-load samples and no wideband reading. Nothing here can tell you whether the engine was lean of commanded: fuel trims do not work there, and the narrowband O2 sensors only show leaner than λ 1.00.`);
+  else if (hot.measured < hot.rows * S.minCoverage) set("coverage", "warn", `The wideband gave a usable reading on only ${hot.measured} of ${hot.rows} enrichment or full-load samples (${share(hot.measured)} %). The engine could have been lean during the rest. Check the sensor's power and wiring, then log again.`);
+  else if (!hasCmd) set("coverage", "warn", `No commanded mixture was logged, so a lean engine is only caught once it passes λ ${limit}. At full load that is far too late: log the commanded equivalence ratio.`);
+  else if (hot.compared < hot.rows * S.minCoverage) set("coverage", "warn", `Only ${hot.compared} of ${hot.rows} enrichment or full-load samples (${share(hot.compared)} %) could be compared with the commanded mixture. The rest were only checked against λ ${limit}.`);
+  else set("coverage", "clear", `${share(hot.compared)} % of ${hot.rows} enrichment or full-load samples compared with commanded`);
+
+  // --- is the target itself safe?
+  const longest = cmdRuns.map(r => ({ ...r, sec: r.t1 - r.t0 })).sort((a, b) => b.sec - a.sec)[0];
+  if (!hasCmd || (load.scales.cmd?.scale === "afr" && !load.stoichs.pcm)) set("command", "unchecked", "no usable commanded mixture in this log");
+  else if (!hot.full) set("command", "unchecked", "no full load in this log");
+  else if (longest && longest.sec >= S.commandSec) set("command", "alert", `At full load the PCM itself asked for a mixture as lean as λ ${longest.max.toFixed(3)} for ${longest.sec.toFixed(1)} s from ${longest.t0.toFixed(1)} s (${Math.round(longest.rpm)} RPM). An engine that matches that command is still lean for full load. Check the power-enrichment table, its enable conditions and its delay.`);
+  else set("command", "clear", `never leaner than λ ${S.maxCommanded} for ${S.commandSec} s or more`);
+
+  // --- a second sensor the main analysis does not use
+  if (!otherWidebands.length) set("second-wideband", "unchecked", "only one wideband in this log, or none");
+  else {
+    const bad = otherWidebands.filter(o => o.lean >= S.leanRows).sort((a, b) => b.lean - a.lean);
+    if (bad.length) set("second-wideband", "alert", bad.map(o => `“${o.channel}” read lean on ${o.lean} of ${o.samples} enrichment samples (leanest λ ${o.worst.lambda}${o.worst.commanded !== null ? ` against λ ${o.worst.commanded} commanded` : ""} at ${Math.round(o.worst.rpm)} RPM).`).join(" ") + " The sections below use only the first wideband, so this is not in their figures.");
+    else if (otherWidebands.every(o => !o.samples)) set("second-wideband", "unchecked", "the second wideband has no reading in enrichment");
+    else set("second-wideband", "clear", otherWidebands.map(o => `“${o.channel}”: ${o.samples} samples, none or almost none lean`).join("; "));
+  }
+
+  // --- the setup the figures rest on
+  const assumed = [load.scales.cmd, load.scales.wb].some(s => s?.assumedLambda);
+  if (!hasWb && !hasCmd) set("setup", "unchecked", "no mixture channels in this log");
+  else if (wideband?.setupWarnings?.length || assumed) set("setup", "warn", [...(wideband?.setupWarnings || []).map(s => s.text), ...(assumed ? ["A mixture channel states no unit and nothing in the log shows which way it runs. It was read as λ; if it is EQ, lean and rich are SWAPPED."] : [])].join(" "));
+  else set("setup", "clear", "the log agrees with the scales in use");
+  const loose = [margin > S.looseMarginPct && `lean of commanded at ${margin} % (normally 3 %)`, limit > S.looseLambda && `absolute limit at λ ${limit} (normally 1.0)`, load.wotTps > S.looseTps && `wide-open throttle at ${load.wotTps} % (normally 80 %)`].filter(Boolean);
+  if (loose.length) set("limits", "warn", `Settings make the lean warnings less sensitive: ${loose.join("; ")}. “No lean samples” means less than it normally does.`);
+  else set("limits", "clear", `${margin} % lean of commanded, λ ${limit} absolute`);
+
+  // --- what the trims say
+  const bins = (mafBins?.bins || []).filter(b => b.enoughData), kept = filtered?.kept || [];
+  const lt = [].concat(ch.ltft ?? []);
+  const keptSec = kept.length ? num(kept.at(-1).row, ti) - num(kept[0].row, ti) : 0;
+  if (!lt.length || kept.length < S.ltftRows || !(keptSec >= S.ltftSec)) set("ltft-stuck", "unchecked", "needs long-term trim and at least a minute of usable closed loop");
+  else if (lt.every(i => new Set(kept.map(k => num(k.row, i)).filter(v => v !== null)).size <= 1)) set("ltft-stuck", "warn", `Long-term fuel trim read exactly ${pct(num(kept[0].row, lt[0]) ?? 0)} on all ${kept.length} usable samples over ${Math.round(keptSec)} s. Either the PCM is not learning, so no correction carries over into the next drive, or this channel does not report. Until you know which, total trim here is short-term trim only.`);
+  else set("ltft-stuck", "clear", "it moves");
+  if (!kept.length) { set("trim-lean", "unchecked", "no usable closed-loop trim data"); set("bank-split", "unchecked", "no usable closed-loop trim data"); }
+  else {
+    const high = bins.length ? bins.reduce((a, b) => (b.avgTotal > a.avgTotal ? b : a)) : { avgTotal: kept.reduce((a, k) => a + k.total, 0) / kept.length, from: null };
+    const where = high.from === null ? "on average" : `at ${high.from}–${high.to} Hz`;
+    if (high.avgTotal >= S.trimWarnPct) set("trim-lean", high.avgTotal >= S.trimAlertPct ? "alert" : "warn", `The PCM is adding ${pct(high.avgTotal)} fuel ${where} to reach its target, so without trims the engine is that lean. Open loop gets no such help, and a trim near its limit cannot add more. Look for an unmetered air leak, weak fuel delivery or a low MAF table.`);
+    else set("trim-lean", "clear", `highest ${pct(high.avgTotal)} ${where}`);
+
+    // banks are averaged for the MAF table, which hides one lean bank behind a rich one
+    const bankOf = i => parsed.headers[i]?.match(/\bb(?:ank|k)?\s*([12])\b/i)?.[1];
+    const cols = n => ["ltft", "stft"].map(r => [].concat(ch[r] ?? []).find(i => bankOf(i) === n)).filter(i => i !== undefined);
+    const c1 = cols("1"), c2 = cols("2");
+    if (!c1.length || c1.length !== c2.length) set("bank-split", "unchecked", "trims for both banks were not logged");
+    else {
+      const by = new Map();
+      for (const k of kept) {
+        const a = c1.map(i => num(k.row, i)), b = c2.map(i => num(k.row, i));
+        if (a.includes(null) || b.includes(null)) continue;
+        const hz = num(k.row, ch.mafHz), key = hz === null ? "all" : Math.floor(hz / (mafBins?.binSize || 500)) * (mafBins?.binSize || 500);
+        const e = by.get(key) || { key, n: 0, d: 0, a: 0, b: 0 };
+        const x = a.reduce((p, q) => p + q, 0), y = b.reduce((p, q) => p + q, 0);
+        e.n++; e.d += x - y; e.a += x; e.b += y; by.set(key, e);
+      }
+      const list = [...by.values()].filter(e => e.n >= (mafBins?.minSamples || MIN_SAMPLES)).sort((p, q) => Math.abs(q.d / q.n) - Math.abs(p.d / p.n));
+      const w = list[0];
+      if (!w) set("bank-split", "unchecked", "too few samples with both banks live");
+      else if (Math.abs(w.d / w.n) >= S.bankSplitPct) set("bank-split", "warn", `Bank ${w.d > 0 ? 1 : 2} needs ${Math.abs(w.d / w.n).toFixed(1)} % more fuel than bank ${w.d > 0 ? 2 : 1}${w.key === "all" ? "" : ` at ${w.key}–${w.key + (mafBins?.binSize || 500)} Hz`} (bank 1 ${pct(w.a / w.n)}, bank 2 ${pct(w.b / w.n)}). The trim table averages the banks, which hides this, and a wideband sees only the bank it sits in. Check that bank's injectors, O2 sensor and exhaust for leaks.`);
+      else set("bank-split", "clear", `largest difference ${Math.abs(w.d / w.n).toFixed(1)} %`);
+    }
+  }
+
+  // --- a suggestion that would make a lean engine leaner
+  const clash = (mafBins?.bins || []).filter(b => b.leanConflict);
+  if (clash.length) set("maf-conflict", "alert", `Do not apply the trim suggestion at ${clash.map(b => `${b.from}–${b.to} Hz (${pct(b.suggestedPct)})`).join(", ")}. It takes fuel out, and the wideband measured lean enrichment in the same MAF range (${clash.reduce((a, b) => a + b.leanConflict, 0)} samples). Cruise and full load share that part of the MAF table.`);
+  else set("maf-conflict", bins.length && hasWb ? "clear" : "unchecked", bins.length && hasWb ? "no suggestion overlaps lean enrichment" : "needs both usable trim bins and a wideband");
+
+  // --- fuel supply
+  if (!duty.rows) set("duty", "unchecked", "no injector pulse width in ms in this log");
+  else if (duty.over >= S.dutyRows) set("duty", "alert", `Injector duty cycle was above ${S.dutyPct} % on ${duty.over} samples, peaking at ${duty.peak.d.toFixed(1)} % at ${Math.round(duty.peak.rpm)} RPM. ${duty.peak.d >= 100 ? "At 100 % the injectors never close and cannot deliver more fuel." : "The injectors are close to running out, and the next step up in load goes lean."}`);
+  else set("duty", "clear", `peak ${duty.peak.d.toFixed(1)} % at ${Math.round(duty.peak.rpm)} RPM`);
+
+  const pu = channelUnits.fuelPressure?.unit ?? null;
+  if (ch.fuelPressure === undefined) set("fuel-pressure", "unchecked", "no fuel pressure channel in this log");
+  else if (fp.easy.length < 20 || fp.hard.length < S.pressureRows) set("fuel-pressure", "unchecked", "needs both cruise and enrichment or full load in the same log");
+  else {
+    const mid = a => a.slice().sort((x, y) => x - y)[a.length >> 1];
+    const ref = mid(fp.easy), psi = pu === "kPa" ? ref / 6.894757 : pu === "bar" ? ref * 14.5038 : ref;
+    // the third-lowest reading, so one bad sample is not a failing pump
+    const low = fp.hard.slice().sort((a, b) => a - b)[S.pressureRows - 1], drop = (1 - low / ref) * 100;
+    if (!(ref > 0)) set("fuel-pressure", "unchecked", "the fuel pressure channel reads zero");
+    else if (psi > S.diPsi) set("fuel-pressure", "unchecked", "this is a direct-injection rail, whose pressure is meant to vary");
+    else if (drop >= S.pressureDropPct) set("fuel-pressure", "alert", `Fuel pressure fell ${drop.toFixed(0)} % under load: ${+ref.toFixed(1)} ${pu || "(unit not stated)"} at cruise, ${+low.toFixed(1)} under load. The injectors then deliver less than the PCM calculates, and the engine goes lean. Check the pump, filter, wiring voltage and regulator.`);
+    else set("fuel-pressure", "clear", `${+ref.toFixed(1)} ${pu || "(unit not stated)"} at cruise, ${+low.toFixed(1)} under load`);
+  }
+
+  const checks = SAFETY_CHECKS.map(c => found.get(c.id));
+  const count = s => checks.filter(c => c.status === s).length;
+  return { checks, alerts: count("alert"), warnings: count("warn"), clear: count("clear"), unchecked: count("unchecked"),
+           // any of these and a "none lean" line elsewhere must not wear a check mark
+           doubts: checks.filter(c => ["coverage", "too-rich", "stuck", "setup", "limits", "command", "lean-load", "narrowband", "second-wideband"].includes(c.id) && (c.status === "alert" || c.status === "warn")).map(c => midSentence(c.title)),
+           coverage: { rows: hot.rows, measured: hot.measured, compared: hot.compared, ok: found.get("coverage").status === "clear" },
+           note: "“Clear” means this check found nothing in this log, not that the engine is safe. Draft readings." };
 }
 
 // ---------- which column plays which role ----------
@@ -1768,7 +2105,7 @@ export function analyzePulls(parsed, ch, channelUnits, opts = {}) {
 export const ROLE_UNITS = {
   tps: ["%"], ltft: ["%"], stft: ["%"], knockRetard: ["°"], spark: ["°"],
   mafHz: ["Hz"], rpm: ["RPM"], moduleVoltage: ["V"], injectorPw: ["ms"],
-  map: "pressure", ect: "temperature", iat: "temperature", mafGs: "airflow", dynAir: "airflow",
+  map: "pressure", fuelPressure: "pressure", ect: "temperature", iat: "temperature", mafGs: "airflow", dynAir: "airflow",
   commandedAfr: ["λ", "AFR", "EQ", "eq"], widebandAfr: ["λ", "AFR", "EQ", "eq"],
 };
 const COMMANDED_WORDS = /command|\bcmd\b|target|desired|request/i;
@@ -1805,12 +2142,16 @@ function rankPool(role, pool, parsed, taken) {
   const ok = [];
   for (const i of pool) {
     const h = parsed.headers[i];
+    if (role === "fuelPressure" && COMMANDED_WORDS.test(h)) {
+      refused.push({ column: h, why: "it is a commanded or target value, not a measurement" });
+      continue;
+    }
     if (role === "widebandAfr" && (COMMANDED_WORDS.test(h) || taken.has(i))) {
       refused.push({ column: h, why: "it is a commanded or target value, not a measurement" });
       continue;
     }
     const f = unitFits(role, h);
-    if (!f.fits) { refused.push({ column: h, why: `its unit is ${f.unit}, and ${role} needs ${[].concat(ROLE_UNITS[role]).join(" or ")}` }); continue; }
+    if (!f.fits) { refused.push({ column: h, why: `its unit is ${f.unit}, and ${(ROLE_NAMES[role] || role).toLowerCase()} needs ${[].concat(ROLE_UNITS[role]).join(" or ")}` }); continue; }
     if ((role === "ltft" || role === "stft") && !f.declared && looksLikeMultiplier(parsed, i)) {
       refused.push({ column: h, why: "it states no unit and every value sits between 0.7 and 1.3 with none negative — it looks like a multiplier, not a percentage" });
       continue;
@@ -1828,10 +2169,15 @@ function rankPool(role, pool, parsed, taken) {
 // 1.47 reads every mixture ten times lean, and a 5,000 ms "delay" pairs each
 // row with a different part of the drive. The range covers every fuel the app
 // lists (methanol is the lowest, 6.4) with room for natural gas (about 17).
-const SETTING_LIMITS = {
+export const SETTING_LIMITS = {
   widebandStoich: [5, 18, "the wideband's display stoich", "AFR"],
   pcmStoich: [5, 18, "the PCM's stoich", "AFR"],
   widebandDelayMs: [0, 2000, "the wideband delay", "ms"],
+  // A limit typed wrong used to switch the lean warning off without a word:
+  // 30 for 3 %, or an AFR (14.7) where λ was asked for.
+  wotLeanMarginPct: [0, 10, "the lean-of-commanded limit", "%"],
+  wotLeanLambda: [0.7, 1.1, "the absolute lean limit", "λ"],
+  wotTps: [20, 100, "the wide-open throttle limit", "%"],
 };
 function sanitizeSettings(opts) {
   const clean = { ...opts }, notes = [];
@@ -1845,7 +2191,7 @@ function sanitizeSettings(opts) {
 }
 
 export function analyze(text, rawOpts = {}) {
-  const { opts, notes: settingNotes } = sanitizeSettings(rawOpts);
+  let { opts, notes: settingNotes } = sanitizeSettings(rawOpts);
   const raw = parseCsv(text);
   if (!raw.headers.length) return { error: "no data rows in this CSV" };
   // Interval-logged files have no row where all the needed channels coexist,
@@ -1909,9 +2255,26 @@ export function analyze(text, rawOpts = {}) {
   const silence = findPcmSilence(full, ch, channelUnits, opts);
   if (silence.rows) parsed = { ...full, rows: full.rows.filter((_, i) => !silence.dead.has(i)) };
 
-  const missing = ["mafHz", "ltft", "stft", "ect", "closedLoop", "pe", "tps", "rpm"].filter(r => ch[r] === undefined);
   // λ or EQ decided once, from the data where possible, and used everywhere
   const scales = resolveScales(parsed, ch, opts);
+  // A power-enrichment flag that stays off while the PCM commands rich is not a
+  // working flag. Believing it skipped the lean check on every pull that stayed
+  // under the wide-open throttle limit. Rows at each edge of a pull are only
+  // the two channels being logged at different moments, hence the share.
+  let badPe = null;
+  if (ch.pe !== undefined && ch.commandedAfr !== undefined) {
+    const { pe, ...noPe } = ch;
+    const t = makeLoadTest(parsed, noPe, channelUnits, { ...opts, scales }).test;
+    const ectReq = requireUnit(channelUnits, "ect", "temperature", DEFAULT_FILTERS.minEctUnit, "coolant temperature");
+    const cold = ectReq.ok ? convert(DEFAULT_FILTERS.minEct, DEFAULT_FILTERS.minEctUnit, ectReq.unit) : null;
+    const rich = parsed.rows.filter(r => { const L = t(r), e = num(r, ch.ect); return L.enrich && L.cmd !== null && L.cmd < 0.95 && !(cold !== null && e !== null && e < cold); });
+    const off = rich.filter(r => !isOn(r[pe])).length, never = !parsed.rows.some(r => isOn(r[pe]));
+    if (never ? off >= 5 : off >= 10 && off >= rich.length * 0.2) {
+      badPe = { column: parsed.headers[pe], rows: off, of: rich.length, never };
+      if (never) { delete ch.pe; delete channelUnits.pe; } else opts = { ...opts, peUnreliable: true };
+    }
+  }
+  const missing = ["mafHz", "ltft", "stft", "ect", "closedLoop", "pe", "tps", "rpm"].filter(r => ch[r] === undefined);
   // the wideband's delay, decided once — a number in opts is the user's own
   const manualDelay = Number.isFinite(opts.widebandDelayMs) && opts.widebandDelayMs >= 0;
   // how often commanded λ was really logged — from the raw rows, before densify held it
@@ -1924,12 +2287,13 @@ export function analyze(text, rawOpts = {}) {
   const ctx = { ...opts, scales, widebandDelayMs: widebandDelay.applied || 0, widebandDelay };
   const filtered = filterRows(parsed, ch, opts.filters, channelUnits, scales);
   filtered.warnings.unshift(...settingNotes, ...setup.map(s => s.text));
+  if (badPe) filtered.warnings.push(`“${badPe.column}” ${badPe.never ? "never turned on" : "was off"}, yet the PCM commanded a rich mixture on ${badPe.rows}${badPe.never ? "" : ` of ${badPe.of}`} warm samples. The commanded mixture is used ${badPe.never ? "instead of" : "as well as"} the flag, so that enrichment is still checked for lean.`);
   for (const [s, role] of [[scales.cmd, "commandedAfr"], [scales.wb, "widebandAfr"]])
     if (s?.assumedLambda)
       filtered.warnings.push(`“${parsed.headers[ch[role]]}” states no unit and the log holds no evidence of which way it runs, so it was read as λ (below 1.00 = rich, the SAE convention). If it is EQ (above 1.00 = rich), every lean/rich figure is INVERTED — set its scale in the wideband options.`);
   for (const role of new Set(refusedChannels.map(r => r.role)))
     if (ch[role] === undefined)
-      filtered.warnings.push(`No usable ${role} channel: ${refusedChannels.filter(r => r.role === role).map(r => `“${r.column}” was not used because ${r.why}`).join("; ")}.`);
+      filtered.warnings.push(`No usable ${(ROLE_NAMES[role] || role).toLowerCase()} channel: ${refusedChannels.filter(r => r.role === role).map(r => `“${r.column}” was not used because ${r.why}`).join("; ")}.`);
   filtered.rejected = { pcmSilent: silence.rows, ...filtered.rejected };
   if (silence.rows) {
     const parts = [];
@@ -1940,7 +2304,7 @@ export function analyze(text, rawOpts = {}) {
   for (const s of silentChannels)
     filtered.warnings.push(s.superseded
       // a dead channel that another live column covers is a note, not a gap
-      ? `“${s.column}” was logged but contains no samples — “${s.superseded}” is being used for ${s.role} instead. Worth removing the dead channel from the layout.`
+      ? `“${s.column}” was logged but contains no samples — “${s.superseded}” is being used as the ${(ROLE_NAMES[s.role] || s.role).toLowerCase()} channel instead. Worth removing the dead channel from the layout.`
       : `“${s.column}” was logged but contains no samples, so the ${s.role} check was skipped. The channel is in your scanner layout but the device never reported.`);
   const loopCheck = crossCheckLoop(parsed, ch, ctx);
   const wideband = analyzeWideband(parsed, ch, channelUnits, ctx);
@@ -1973,19 +2337,45 @@ export function analyze(text, rawOpts = {}) {
   if (loopCheck?.suspect)
     filtered.warnings.push(`“${loopCheck.channel}” and the commanded mixture disagree about closed loop on ${loopCheck.disagreePct}% of ${loopCheck.rows} rows (limit ${loopCheck.limitPct}%). The status channel is being trusted — check it is the right channel and that it logs as often as commanded λ before relying on the closed-/open-loop split.`);
   if (loopCheck?.unreadable)
-    filtered.warnings.push(`“${loopCheck.channel}” had ${loopCheck.unreadable} value(s) that are not a recognised fuel system state (${loopCheck.unreadableValues.map(v => `“${v}”`).join(", ")}); those rows were treated as unknown loop state.`);
+    filtered.warnings.push(`“${loopCheck.channel}” had ${loopCheck.unreadable} ${loopCheck.unreadable === 1 ? "value that is" : "values that are"} not a recognised fuel system state (${loopCheck.unreadableValues.map(v => `“${v}”`).join(", ")}); those rows were treated as unknown loop state.`);
   const spark = analyzeSpark(parsed, ch, channelUnits, ctx);
   if (spark.krSignNote) filtered.warnings.push(`“${spark.krChannel}” ${spark.krSignNote}`);
   // both banks' pulse widths, unless the caller named the column
   const injectorPwColumns = opts.channels && "injectorPw" in opts.channels ? (ch.injectorPw === undefined ? [] : [ch.injectorPw])
     : rankPool("injectorPw", candidates.injectorPw || [], parsed, taken).pool.filter(hasDataFor("injectorPw"));
   const pulls = analyzePulls(parsed, ch, channelUnits, { ...ctx, krSign: spark.krSign, injectorPwColumns });
+  const mafBins = {
+    ...binByAxis(filtered.kept, ch, "mafHz", opts.binSize || 500, opts.minSamples || MIN_SAMPLES),
+    axisUnit: channelUnits.mafHz?.unit ?? "Hz",
+    valueUnit: "%",
+    multiplierUnit: "dimensionless ratio",
+  };
+  // A suggestion to take fuel out, in a MAF range where enrichment measured lean
+  for (const b of mafBins.bins || []) {
+    const n = (wideband.leanMafHz || []).filter(hz => hz >= b.from && hz < b.to).length;
+    b.leanConflict = b.enoughData && b.suggestedPct <= -SAFETY.conflictPct && n >= SAFETY.conflictRows ? n : 0;
+  }
+  delete wideband.leanMafHz;
+  // Any other live wideband (the other bank, a second sensor) is checked for
+  // lean too: the sections use one, and a lean second bank went unmentioned.
+  const otherWidebands = !wideband.present ? [] : rankPool("widebandAfr", candidates.widebandAfr || [], parsed, taken).pool
+    .filter(i => i !== ch.widebandAfr && hasDataFor("widebandAfr")(i)).map(i => {
+      const ch2 = { ...ch, widebandAfr: i };
+      const s2 = { cmd: scales.cmd, wb: resolveScales(parsed, ch2, { ...opts, widebandScale: undefined }).wb };
+      const w2 = analyzeWideband(parsed, ch2, channelUnits, { ...ctx, scales: s2 });
+      return { channel: parsed.headers[i], samples: w2.wotSamples, lean: w2.leanWotSamples, worst: w2.worstWot };
+    });
+  const pwMs = injectorPwColumns.filter(i => detectUnit(parsed.headers[i] || "")?.unit === "ms");
+  const safety = safetyChecks(parsed, ch, channelUnits, { opts: ctx, wideband, filtered, mafBins, injectorPwColumns: pwMs, otherWidebands });
+  if (safety.doubts.length) for (const p of pulls.pulls || []) for (const f of p.findings)
+    if (f.level === "ok" && /^No sample ran more than/.test(f.text)) { f.level = "note"; f.text += ` But see the safety checks (${safety.doubts.join("; ")}) before relying on that.`; }
   const yRole = ch.map !== undefined ? "map" : "load";
   const timeline = buildEvents(full, parsed, ch, channelUnits, { silence, spark, wideband, pulls, scales, opts: ctx });
   const math = opts.formulas ? mathChannels(parsed, ch, channelUnits, opts.formulas,
     { scales, stoichs: resolveStoichs(parsed, ch, opts), widebandDelayMs: ctx.widebandDelayMs, setup: wideband.setupWarnings || setup }) : null;
   return {
     headers: parsed.headers,
+    safety,
     timeline,
     math,
     channels: Object.fromEntries(Object.entries(ch).map(([k, v]) =>
@@ -2011,12 +2401,7 @@ export function analyze(text, rawOpts = {}) {
     ectThreshold: filtered.ectThreshold,
     peProxy: filtered.peProxy,
     warnings: filtered.warnings,
-    mafBins: {
-      ...binByAxis(filtered.kept, ch, "mafHz", opts.binSize || 500, opts.minSamples || 20),
-      axisUnit: channelUnits.mafHz?.unit ?? "Hz",
-      valueUnit: "%",
-      multiplierUnit: "dimensionless ratio",
-    },
+    mafBins,
     heat: {
       ...heatmap(filtered.kept, ch, "rpm", yRole, 500,
                  yRole === "map" && !loadToKpa(channelUnits, "map") ? 2 : 10, 5,
@@ -2063,7 +2448,7 @@ export function analyzeAirModels(parsed, ch, channelUnits, opts = {}) {
     return { present: false, reason: "manifold pressure has no unit, so it cannot be binned in kPa" };
 
   const rpmBin = opts.airRpmBin || 500, loadBin = opts.airLoadBin || 10;
-  const minSamples = opts.minSamples || 20;
+  const minSamples = opts.minSamples || MIN_SAMPLES;
   const cells = new Map();
   let n = 0, sumDyn = 0, sumMaf = 0;
 
@@ -2105,7 +2490,6 @@ export function analyzeAirModels(parsed, ch, channelUnits, opts = {}) {
     xs: [...new Set(list.map(c => c.x))].sort((a, b) => a - b),
     ys: [...new Set(list.map(c => c.y))].sort((a, b) => b - a),
     units: { airflow: "g/s", load: "kPa", rpm: "RPM", diff: "%" },
-    note: "Positive means the PCM's dynamic airflow exceeds the mass-airflow reading alone — the speed-density side is adding air. Close agreement means the VE and MAF tables tell the same story in that cell; it does not mean either is correct. Draft readings.",
   };
 }
 
@@ -2146,7 +2530,7 @@ export function analyzeVE(parsed, ch, channelUnits, opts = {}) {
   const wbReader = makeWidebandReader(parsed, ch, wbScale, stoichs.wb.value, opts);
 
   const rpmBin = opts.veRpmBin || 500, loadBin = opts.veLoadBin || 10;
-  const minSamples = opts.minSamples || 20;
+  const minSamples = opts.minSamples || MIN_SAMPLES;
   const cells = new Map();
   let openLoop = 0, closedLoopSkipped = 0, warmupSkipped = 0, decelSkipped = 0, faultSkipped = 0;
   const loop = makeLoopReader(parsed, ch);
@@ -2186,7 +2570,7 @@ export function analyzeVE(parsed, ch, channelUnits, opts = {}) {
       present: false,
       closedLoopSkipped,
       reason: "no open-loop samples in this log, so no VE correction can be computed",
-      why: "VE is tuned open loop on the wideband. In closed loop the PCM holds the mixture at commanded through the fuel trims, so the cell error reads as zero however wrong the VE table is — and on a MAF-primary tune those trims describe the MAF table, not VE. Log a WOT pull, or a session with the MAF disabled, and run this again.",
+      fix: "Log a wide-open pull, or a drive with the MAF disabled, to get numbers here",
     };
   }
 
@@ -2216,7 +2600,6 @@ export function analyzeVE(parsed, ch, channelUnits, opts = {}) {
     xs: [...new Set(list.map(c => c.x))].sort((a, b) => a - b),
     ys: [...new Set(list.map(c => c.y))].sort((a, b) => b - a),
     units: { load: "kPa", rpm: "RPM", multiplier: "dimensionless ratio", change: "%" },
-    note: "Multiply the VE cell by the multiplier — measured richer than commanded means VE is over-estimating air and must come down. Cells below the sample threshold are shown but should not be applied. Draft readings: confirm the wideband's scale and your fuel before touching a table, and change one region at a time.",
   };
 }
 
@@ -2264,7 +2647,7 @@ export function buildEvents(full, parsed, ch, channelUnits, { silence, spark, wi
   for (const e of spark?.events || []) if (e.t != null)
     out.push(ev("knock", e.t, null, `${e.peakKr}° retard at ${e.rpm} RPM${e.load != null ? `, ${e.load} ${spark.yUnit || ""}` : ""}`, e.peakKr));
   for (const r of wideband?.leanRuns || [])
-    out.push(ev("lean", r.t, r.tEnd > r.t ? r.tEnd : null, `λ ${r.worstLambda}${r.commanded != null ? ` against λ ${r.commanded} commanded` : ""} at ${Math.round(r.rpm)} RPM, ${r.samples} sample(s)`,
+    out.push(ev("lean", r.t, r.tEnd > r.t ? r.tEnd : null, `λ ${r.worstLambda}${r.commanded != null ? ` against λ ${r.commanded} commanded` : ""} at ${Math.round(r.rpm)} RPM, ${r.samples} sample${r.samples === 1 ? "" : "s"}`,
       r.commanded ? r.worstLambda / r.commanded : r.worstLambda));
   for (const p of pulls?.pulls || [])
     out.push(ev("pull", p.t, p.tEnd, `pull ${p.n}: ${p.rpmFrom}–${p.rpmTo} RPM in ${p.sec} s`, p.rpmTo - p.rpmFrom));
@@ -2346,7 +2729,6 @@ export function compareAnalyses(a, b, { fileA = "", fileB = "" } = {}) {
              better: x && y ? Math.abs(y.avgTotal) < Math.abs(x.avgTotal) : null };
   });
   const onlyOne = maf.filter(m => m.delta === null).length;
-  if (onlyOne) warnings.push(`${onlyOne} MAF bin(s) have enough samples in only one of the two logs — shown, not compared. The logs covered different conditions there.`);
 
   const wotA = new Map((a.wideband?.wot || []).map(x => [x.from, x]));
   const wotB = new Map((b.wideband?.wot || []).map(x => [x.from, x]));
@@ -2357,12 +2739,23 @@ export function compareAnalyses(a, b, { fileA = "", fileB = "" } = {}) {
              leanA: x?.lean ?? null, leanB: y?.lean ?? null,
              delta: x?.errorPct != null && y?.errorPct != null ? round(y.errorPct - x.errorPct, 1) : null };
   });
-  for (const [label, r] of [["A", a], ["B", b]]) {
-    for (const s of r.wideband?.setupWarnings || []) warnings.push(`Log ${label}: ${s.text}`);
+  for (const [label, r] of [["Before", a], ["After", b]]) {
+    for (const s of r.wideband?.setupWarnings || []) warnings.push(`${label}: ${s.text}`);
     if (r.wideband?.scale?.assumedLambda || r.wideband?.commandedScale?.assumedLambda)
-      warnings.push(`Log ${label}: a mixture channel states no unit and was read as λ. If it is EQ, lean and rich are SWAPPED in that log's figures, and the change between the logs means nothing.`);
+      warnings.push(`${label}: a mixture channel states no unit and was read as λ. If it is EQ, lean and rich are SWAPPED in that log's figures, and the change between the logs means nothing.`);
   }
-  if (!a.wideband?.present || !b.wideband?.present) warnings.push("Only one of the logs has a wideband, so enrichment cannot be compared.");
+  // One line per check. The full advice is in each log's own analysis; here it
+  // is enough to know which log, and the figure.
+  const firedIn = r => (r.safety?.checks || []).filter(c => (c.status === "alert" || c.status === "warn") && c.id !== "setup");
+  const first = t => t.split(/(?<=\.)\s+(?=[A-Z“])/)[0];
+  for (const { id, title } of SAFETY_CHECKS) {
+    const ca = firedIn(a).find(c => c.id === id), cb = firedIn(b).find(c => c.id === id);
+    if (ca && cb) warnings.push(`Both: ${midSentence(title)}. Before: ${first(ca.text)} After: ${first(cb.text)}`);
+    else if (ca || cb) warnings.push(`${ca ? "Before" : "After"}: ${midSentence(title)}. ${first((ca || cb).text)}`);
+  }
+  const wbs = [a, b].filter(r => r.wideband?.present).length;
+  if (wbs < 2) warnings.push(`${wbs ? "Only one" : "Neither"} of the logs has a wideband, so enrichment cannot be compared.`);
+  if (onlyOne) warnings.push(`${onlyOne} MAF range${onlyOne === 1 ? " has" : "s have"} enough samples in only one of the two logs, so ${onlyOne === 1 ? "it is" : "they are"} shown but not compared.`);
 
   const knock = s => ({ samples: s?.krSamples ?? null, events: s?.eventCount ?? null, worst: s?.worst?.kr ?? null, present: !!s?.hasKnockChannel });
   const cl = w => w?.closedLoopCheck ? { errorPct: w.closedLoopCheck.errorPct, samples: w.closedLoopCheck.samples } : null;
@@ -2377,7 +2770,6 @@ export function compareAnalyses(a, b, { fileA = "", fileB = "" } = {}) {
                    wotA: a.wideband?.wotSamples ?? null, wotB: b.wideband?.wotSamples ?? null },
     warnings,
     units: { trim: "%", error: "% leaner than commanded (positive = lean)", knock: "° crank", maf: "Hz", rpm: "RPM" },
-    note: "Before/after comparison of two logs. A change only shows its effect where both logs covered the same conditions. Draft readings.",
   };
 }
 
@@ -2585,8 +2977,8 @@ export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null
       if (!Number.isFinite(v)) continue;
       n++; sum += v; if (v < min) min = v; if (v > max) max = v;
     }
-    if (sensorOff) caveats.push(`${sensorOff.toLocaleString()} row(s) left out where the wideband was off, heating or settling (it reads falsely rich then)`);
-    if (fuelCut) caveats.push(`${fuelCut.toLocaleString()} row(s) of decel fuel cut left out (the sensor reads air, falsely lean)`);
+    if (sensorOff) caveats.push(`${sensorOff.toLocaleString()} row${sensorOff === 1 ? "" : "s"} left out where the wideband was off, heating or settling (it reads falsely rich then)`);
+    if (fuelCut) caveats.push(`${fuelCut.toLocaleString()} row${fuelCut === 1 ? "" : "s"} of decel fuel cut left out (the sensor reads air, falsely lean)`);
     if (!n) { skipped.push({ ...base, reason: "its inputs never appear together on one row of this log" }); continue; }
     computed.push({ ...base, samples: n, min: +min.toFixed(3), avg: +(sum / n).toFixed(3), max: +max.toFixed(3),
                     inputs: Object.fromEntries(Object.entries(inputs).map(([k, cols]) => [k, cols.map(i => parsed.headers[i]).join(" + ")])),

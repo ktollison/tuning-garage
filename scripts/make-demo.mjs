@@ -141,8 +141,12 @@ await fsp.writeFile(path.join(defs, `LS1_${OS_ID}_demo.xdf`), `<?xml version="1.
 `);
 
 // 5. logs built to contain exactly what the guide needs to explain
-const H = "Time (s),Engine Speed (RPM),MAP (kPa),MAF Frequency (Hz),LTFT B1 (%),STFT B1 (%),ECT (F),IAT (F),TPS (%),Spark Advance (deg),Knock Retard (deg),AFR (wideband),Commanded AFR,Closed Loop,Power Enrichment";
-const rows = (fn) => { const r = [H]; let t = 0; fn((...c) => r.push([(t += 0.1).toFixed(1), ...c].join(","))); return r.join("\n"); };
+const H = "Time (s),Engine Speed (RPM),MAP (kPa),MAF Frequency (Hz),LTFT B1 (%),STFT B1 (%),ECT (F),IAT (F),TPS (%),Spark Advance (deg),Knock Retard (deg),AFR (wideband),Commanded AFR,Closed Loop,Power Enrichment,Injector Pulse Width (ms)";
+const rows = (fn) => { const r = [H]; let t = 0; fn((...c) => {
+  // a working wideband never sits still, and pulse width follows load
+  c[10] = +(c[10] + [0, 0.05, -0.04, 0.02, -0.03][r.length % 5]).toFixed(2);
+  r.push([(t += 0.1).toFixed(1), ...c, (c[1] * 0.14).toFixed(1)].join(","));
+}); return r.join("\n"); };
 
 // cruise: a clean +6% lean band at 3000-4500 Hz, correct elsewhere
 await fsp.writeFile(path.join(V, "datalogs/2026-03-06_v000_cruise-ltft.csv"), rows(p => {

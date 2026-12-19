@@ -7,7 +7,7 @@ definitions pair with operating systems, not vehicles:
 definitions/<OS-ID>/some-definition.xdf
 ```
 
-Upload via the app (Tunes tab → Definitions) or drop files in manually.
+Upload via the app (Library tab → Definitions (XDF) library) or drop files in manually.
 
 ## Rules
 

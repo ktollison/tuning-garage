@@ -126,7 +126,7 @@ console.log("— a channel in the wrong unit is refused, not misread —");
   t(r.spark.events[0]?.suspectFalse === false, "WOT knock is not dismissed as light-throttle false knock");
   // volts only: no throttle, said so — never read as percent
   const v = knockLog(4, [["Throttle Position Sensor", "V", 4.2]]);
-  t(v.channels.tps === undefined && v.warnings.some(w => /No usable tps/.test(w)), "volts-only throttle refused and explained");
+  t(v.channels.tps === undefined && v.warnings.some(w => /No usable throttle position/.test(w)), "volts-only throttle refused and explained");
   t(v.spark.events[0]?.suspectFalse === false, "and knock is not called false without a throttle reading");
 }
 {

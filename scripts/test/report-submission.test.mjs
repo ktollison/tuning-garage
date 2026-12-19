@@ -32,7 +32,7 @@ console.log("— reports —");
   t(md.trimEnd().endsWith(DISCLAIMER), "ends with the draft-reading disclaimer");
   t(/Peak retard \(°\)/.test(md) && /Units read from the log/.test(md), "units are stated in the tables");
   t(tableOk(md), "every table row is well formed");
-  t(/## Events/.test(md) && /Knock retard/.test(md), "the event timeline is included");
+  t(/## Event timeline/.test(md) && /Knock retard/.test(md), "the event timeline is included");
   const d = compareAnalyses(r, r, { fileA: "a_v001_x.csv", fileB: "b_v002_x.csv" });
   const cmp = logCompareReport(d, { generated: "2026-01-02" });
   t(/v001 against v002/.test(cmp) && cmp.trimEnd().endsWith(DISCLAIMER), "the compare report names both revisions and ends with the disclaimer");

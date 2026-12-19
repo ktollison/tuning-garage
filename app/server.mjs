@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import { analyzeBuffer } from "./modules/index.mjs";
 import { analyze as analyzeLog, FUELS, parseCsv, normalizeTime, compareAnalyses, mixtureLint } from "./modules/loganalysis.mjs";
 import { logReport, logCompareReport, vehicleReport, binCompareReport } from "./modules/report.mjs";
+import { EXPLAIN, REJECTS, ROLE_NAMES, GLOSSARY } from "./modules/explain.mjs";
 import { scrubText, vinInName } from "./modules/scrub.mjs";
 import { PROJECT, STORE, vehicleFields, buildIssue, prefillUrl, ghReady, postWithGh } from "./modules/submission.mjs";
 import { parseXdf, readTable, diffTables } from "./modules/xdf.mjs";
@@ -32,7 +33,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.51.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.52.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -774,6 +775,7 @@ async function handleApi(req, res, url) {
     const { ahead, behind } = await syncCounts();
     return send(200, {
       repo: REPO, version: APP_VERSION, vehicles, progression, userMath, platforms, definitions, donorFiles, docs, preferences, quantities: QUANTITIES, fuels: FUELS, scanner: scannerConfigs,
+      explain: { sections: EXPLAIN, rejects: REJECTS, roles: ROLE_NAMES, glossary: GLOSSARY.map(({ term, text }) => ({ term, text })) },
       git: status.ok ? {
         dirty: status.out ? status.out.split("\n").length : 0,
         lastCommit: last.ok ? last.out : "",
