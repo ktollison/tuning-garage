@@ -10,6 +10,24 @@ the public project.
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-19
+
+Upload a whole day's logs at once, each filed by when it was recorded and the tune
+that was in the car.
+
+### Added
+
+- Upload many datalogs at once, by choosing or dropping them. Each gets a date
+  from the log, the tune the flash log says was in the car, and a name, all shown
+  for checking before anything is filed. Where the date or tune is unsure the app
+  says why, and where two tunes are possible it asks.
+
+### Fixed
+
+- Dates the app fills in are now this computer's, not UTC's. An evening flash in
+  the Americas was recorded as the next day.
+- The same log can no longer be filed twice.
+
 ## [0.53.0] - 2026-12-19
 
 A graph of the log itself, with a second log laid over it, and a fix for comparing
@@ -755,7 +773,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.53.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.54.0...HEAD
+[0.54.0]: https://github.com/ktollison/tuning-garage/compare/v0.53.0...v0.54.0
 [0.53.0]: https://github.com/ktollison/tuning-garage/compare/v0.52.0...v0.53.0
 [0.52.0]: https://github.com/ktollison/tuning-garage/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/ktollison/tuning-garage/compare/v0.50.0...v0.51.0

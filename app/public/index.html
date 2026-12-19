@@ -90,6 +90,13 @@
   .hash { font: 11px ui-monospace, Menlo, monospace; color: var(--muted); }
   /* diverging scale for fuel trim: lean(+)=warm, rich(-)=cool, neutral gray at zero */
   .heatcell { stroke: var(--surface); stroke-width: 2; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  @media (max-width: 640px) {
+    table.import, table.import tbody, table.import tr, table.import td { display: block; }
+    table.import tr:first-child { display: none; }
+    table.import tr { border-top: 1px solid var(--grid); padding: 6px 0; }
+    table.import td { border: 0; padding: 3px 0; overflow-wrap: anywhere; }
+  }
   .lowdata { opacity: .35; }
   .chart text { font: 11px system-ui, sans-serif; fill: var(--muted); }
   .chart .val { fill: var(--ink-2); font-variant-numeric: tabular-nums; }
@@ -144,6 +151,7 @@
 
 <script src="markdown.js"></script>
 <script src="loggraph.js"></script>
+<script src="logimport.js"></script>
 <script>
 const $ = (s, el=document) => el.querySelector(s);
 const fmtSize = n => n > 1048576 ? (n/1048576).toFixed(1) + " MB" : n > 1024 ? (n/1024).toFixed(0) + " KB" : n + " B";
@@ -1142,7 +1150,6 @@ async function uploadDefinition(e) {
 // ---------- Datalogs ----------
 function datalogs() {
   const v = vh();
-  const revs = ["v000 (stock)", ...v.tunes.map(f => f.name.match(/^v\d{3}/)?.[0]).filter(Boolean)];
   return `${vehicleSelect()}
   <div class="card"><h2>Datalogs — ${esc(v.id)}</h2>
     ${v.datalogs.length
@@ -1151,6 +1158,8 @@ function datalogs() {
       : `<div class="empty">No datalogs yet.</div>`}
     <div id="logsum"></div>
   </div>
+
+  ${importForm()}
 
   <div class="card"><h2>Units</h2>
     <div class="note" style="margin-bottom:8px">Applies to datalog values shown here. Stored in <code>data/preferences.json</code>, so both machines agree after a sync. Values read through an XDF keep the definition's own units — that's what TunerPro shows you.</div>
@@ -1162,18 +1171,6 @@ function datalogs() {
           </select></div>`).join("")}
     </div>
     <div class="note">Conversions are always labelled with the unit the log actually recorded — nothing is silently reformatted.</div>
-    <h3>Upload a datalog</h3>
-    <form onsubmit="return uploadFile(event,'datalog')">
-      <div class="row">
-        <div><label>File (.hpl / .csv)</label><input type="file" name="file" required></div>
-        <div><label>Recorded against tune</label><select name="rev">${[...new Set(revs)].map(r => `<option value="${r.slice(0,4)}">${r}</option>`).join("")}</select></div>
-        <div><label>Conditions</label><input name="desc" placeholder="cruise-ltft" required></div>
-      </div>
-      <div class="actions"><button class="btn primary">Upload</button></div>
-    </form>
-    <div class="note">Filename records which revision the log ran against — that link is what makes a log useful later.
-      Upload both formats: <code>.hpl</code> for HPT, <code>.csv</code> for analysis here
-      (<a href="#" onclick="TAB='library';location.hash='library';render();setTimeout(()=>viewDoc('reference/vcm-scanner-csv-export.md'),50);return false">how to export CSV from VCM Scanner</a>).</div>
   </div>`;
 }
 

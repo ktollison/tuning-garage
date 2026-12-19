@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.53.0**.*
+*Last checked against **v0.54.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -194,9 +194,19 @@ Log with VCM Scanner (or PCM Logger). Then **export a CSV** — `Scan → Export
 see [reference/vcm-scanner-csv-export.md](reference/vcm-scanner-csv-export.md)
 for the channel list worth logging and why the context channels matter.
 
-Upload both the `.hpl` and the `.csv` on the **Datalogs** tab, tagged with the
-revision they ran against. The proprietary format stays readable in HP Tuners;
-the CSV is what the app and every other tool can read.
+Drop both the `.hpl` and the `.csv` on **Upload datalogs** in the **Datalogs**
+tab, for one log or a whole day's. The proprietary format stays readable in HP
+Tuners; the CSV is what the app and every other tool can read.
+
+For each log the app proposes, and you check before anything is filed:
+
+- **Date:** from the log itself, else its file name, else the file's own date,
+  which copying can change. An unset logger clock is pointed out.
+- **Tune in the car:** the last one in the flash log before that date. For a log
+  from the day of a flash, the app asks, since either tune is possible.
+- **Conditions:** a few words from the file name, such as `cruise`.
+
+A log already filed is skipped.
 
 ### Step 7 — Read the analysis
 

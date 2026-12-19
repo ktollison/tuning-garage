@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import crypto from "node:crypto";
 import { analyzeBuffer } from "./modules/index.mjs";
 import { analyze as analyzeLog, FUELS, parseCsv, normalizeTime, compareAnalyses, mixtureLint } from "./modules/loganalysis.mjs";
+import { planImport, MAX_LOG_BYTES } from "./modules/logimport.mjs";
 import { indexLog, graphData } from "./modules/loggraph.mjs";
 import { logReport, logCompareReport, vehicleReport, binCompareReport } from "./modules/report.mjs";
 import { EXPLAIN, REJECTS, ROLE_NAMES, GLOSSARY } from "./modules/explain.mjs";
@@ -34,7 +35,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.53.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.54.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -49,7 +50,9 @@ const MIME = {
 
 // ---------- helpers ----------
 
-const today = () => new Date().toISOString().slice(0, 10);
+// this computer's date, not UTC's: a flash at 8 PM in New York was recorded as
+// the next day, which put that evening's logs before it
+const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, "0")).join("-"); };
 
 // macOS evicts the CONTENTS of iCloud-synced files while keeping their
 // metadata, leaving a "dataless" file: correct size, zero allocated blocks. A
@@ -164,7 +167,7 @@ async function git(...args) {
   }
 }
 
-async function readBody(req, limit = 64 * 1024 * 1024) {
+async function readBody(req, limit = MAX_LOG_BYTES) {
   const chunks = [];
   let size = 0;
   for await (const c of req) {
@@ -341,12 +344,10 @@ async function buildTimeline(id) {
   let flashLogReadable = true;
   try {
     const text = await readText(path.join(base, "flash-log.md"));
-    for (const line of text.split("\n")) {
-      const m = line.match(/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|$/);
-      if (!m) continue;
-      flashed.add(m[2]);
-      events.push({ date: m[1], type: "flash", rev: m[2], title: `Flashed ${m[2]}`,
-        detail: [m[3], m[4] !== "—" ? m[4] : ""].filter(Boolean).join(" · ") });
+    for (const f of flashRows(text)) {
+      flashed.add(f.rev);
+      events.push({ date: f.date, type: "flash", rev: f.rev, title: `Flashed ${f.rev}`,
+        detail: [f.adapter, f.notes !== "—" ? f.notes : ""].filter(Boolean).join(" · ") });
     }
   } catch (e) {
     if (e.code !== "ENOENT") {
@@ -465,6 +466,18 @@ async function vehicleState(id) {
   return { id, tunes: tunes ?? [], stock: stock ?? [], datalogs: datalogs ?? [],
            sessions: sessions ?? [], readErrors: errors,
            changelog, profile, flashLog, ...parseCurrentState(profile) };
+}
+
+// flash-log.md's rows, oldest first; readText throws when it cannot be read
+const flashRows = text => text.split("\n").map(line => line.match(/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|$/))
+  .filter(Boolean).map(m => ({ date: m[1], rev: m[2], adapter: m[3], notes: m[4] }));
+
+// The logs on file, with a fingerprint for each that could match an incoming
+// file. Only one of the same size can, so a large folder is not read through.
+async function filedLogs(vdir, sizes) {
+  const dir = path.join(vdir, "datalogs");
+  return Promise.all((await listFiles(dir)).map(async f => ({ name: f.name,
+    ...(sizes.includes(f.size) ? { sha256: crypto.createHash("sha256").update(await fsp.readFile(path.join(dir, f.name))).digest("hex") } : {}) })));
 }
 
 function nextRev(tunes) {
@@ -803,6 +816,7 @@ async function handleApi(req, res, url) {
     const { ahead, behind } = await syncCounts();
     return send(200, {
       repo: REPO, version: APP_VERSION, vehicles, progression, userMath, platforms, definitions, donorFiles, docs, preferences, quantities: QUANTITIES, fuels: FUELS, scanner: scannerConfigs,
+      maxLogBytes: MAX_LOG_BYTES,
       explain: { sections: EXPLAIN, rejects: REJECTS, roles: ROLE_NAMES, glossary: GLOSSARY.map(({ term, text }) => ({ term, text })) },
       git: status.ok ? {
         dirty: status.out ? status.out.split("\n").length : 0,
@@ -847,6 +861,21 @@ async function handleApi(req, res, url) {
     if (![pa, pb].every(p => p.toLowerCase().endsWith(".bin")))
       return send(200, { comparable: false, reason: "compare works on raw .bin files only" });
     return send(200, await compareBins(pa, pb, q.get("xdf")));
+  }
+
+  // ----- a batch of logs: propose a date, tune and name for each; writes nothing -----
+  if (req.method === "POST" && url.pathname === "/api/logbatch") {
+    const b = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+    const vdir = safeJoin(REPO, path.join("vehicles", String(b.vehicle || "")));
+    if (!b.vehicle || !fs.existsSync(vdir)) return send(400, { error: `unknown vehicle: ${b.vehicle}` });
+    if (!Array.isArray(b.files) || !b.files.length || b.files.some(f => typeof f?.name !== "string")) return send(400, { error: "files must list the logs to file" });
+    for (const s of Object.values(b.set || {})) { if (s.date) validDate(s.date); if (s.rev) validRev(s.rev); }
+    const revs = [...new Set((await listFiles(path.join(vdir, "tunes"))).map(f => f.name.match(/^v\d{3}/)?.[0]).filter(Boolean))].sort();
+    let flashes = [];
+    try { flashes = flashRows(await readText(path.join(vdir, "flash-log.md"))); } catch (e) { if (e.code !== "ENOENT") flashes = null; }
+    flashes = flashes && flashes.filter(f => f.rev === "stock" || REV_RE.test(f.rev));
+    const logs = planImport(b.files, { flashes, revisions: revs, filed: await filedLogs(vdir, b.files.map(f => f.size)), set: b.set || {}, today: today() });
+    return send(200, { logs, revisions: [...new Set(["v000", ...revs, ...(flashes || []).map(f => f.rev).filter(r => r !== "stock")])].sort() });
   }
 
   // ----- upload (raw body; metadata in query) -----
@@ -956,6 +985,11 @@ async function handleApi(req, res, url) {
       ];
       const dupe = existing.find(f => f.sha256 === bodySha);
       if (dupe) return send(409, { error: `identical file already checked in as ${dupe.name} — nothing new to save` });
+    }
+
+    if (kind === "datalog") {
+      const dupe = (await filedLogs(vdir, [body.length])).find(f => f.sha256 === bodySha);
+      if (dupe) return send(409, { error: `identical log already filed as ${dupe.name}` });
     }
 
     let dest, rel;

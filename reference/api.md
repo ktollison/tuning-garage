@@ -60,6 +60,7 @@ All of these need the `X-Tuning-Garage` header.
 | Endpoint | Does |
 |---|---|
 | `POST` `/api/upload` | Saves a file into the repository; the body is the raw file and the query says what it is (`kind`, `vehicle`, `name`, `desc`, `date`, `rev`) |
+| `POST` `/api/logbatch` | Proposes a date, tune and name for each log to be uploaded, and says which are unsure or already filed. Body: `vehicle`, `files` (name, size, modified date, SHA-256, first lines), `set` (what you chose). Writes nothing |
 | `POST` `/api/vehicle` | Creates a vehicle folder from the template |
 | `POST` `/api/vehicle-field` | Updates one row of a vehicle's profile |
 | `POST` `/api/changelog` | Adds a revision's entry to a vehicle's tune changelog |

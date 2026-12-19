@@ -10,6 +10,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -132,6 +133,26 @@ try {
     t(ses.status === 400, `a crafted session date is rejected (${ses.status})`);
     const ok = await post("/api/upload?vehicle=test-car&kind=datalog&name=good.csv&desc=fine&rev=v001&date=2026-01-04", "a,b\n1,2\n");
     t(ok.status === 200 && fs.existsSync(path.join(REPO, "vehicles/test-car/datalogs/2026-01-04_v001_fine.csv")), "a normal upload still lands where it should");
+  }
+
+  console.log("— a batch of logs —");
+  {
+    const sha = s => crypto.createHash("sha256").update(s).digest("hex");
+    const text = "Creation Time: 1/20/2026 2:00:00 PM\nTime,RPM\n0,800\n";
+    const file = { name: "Log 1.csv", size: text.length, modified: "2026-01-21", head: text, sha256: sha(text) };
+    const ask = async b => { const r = await post("/api/logbatch", { vehicle: "test-car", files: [file], ...b }); return { status: r.status, ...(await r.json()) }; };
+    const dir = path.join(REPO, "vehicles/test-car/datalogs"), before = fs.readdirSync(dir).length;
+    const p = (await ask({})).logs[0];
+    t(p.date === "2026-01-20" && p.rev === "v001" && p.ready, `date from the log, tune from a CRLF flash log (${p.date}, ${p.rev})`);
+    t(fs.readdirSync(dir).length === before, "proposing files nothing");
+    t((await ask({ vehicle: "nope" })).status === 400 && (await ask({ vehicle: "" })).status === 400 && (await ask({ files: [] })).status === 400, "an unknown vehicle or an empty batch is refused");
+    t((await ask({ set: { "log 1": { date: "../../x" } } })).status === 400 && (await ask({ set: { "log 1": { rev: "../x" } } })).status === 400, "and so is a crafted date or revision");
+    const up = () => post(`/api/upload?${new URLSearchParams({ vehicle: "test-car", kind: "datalog", name: file.name, date: p.date, rev: p.rev, desc: p.as })}`, text);
+    const r = await (await up()).json();
+    t(path.basename(r.saved || "") === `2026-01-20_v001_${p.as}.csv`, `filed under the name shown (${r.saved})`);
+    t((await up()).status === 409, "the same log again is refused");
+    t(/already filed as 2026-01-20_v001/.test((await ask({})).logs[0].files[0].skip), "and the next batch says where it is");
+    fs.rmSync(path.join(REPO, r.saved));
   }
 
   console.log("— a CRLF checkout parses like any other —");
