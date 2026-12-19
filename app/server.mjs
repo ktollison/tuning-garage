@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import { analyzeBuffer } from "./modules/index.mjs";
 import { analyze as analyzeLog, FUELS, parseCsv, normalizeTime, compareAnalyses, mixtureLint } from "./modules/loganalysis.mjs";
 import { planImport, MAX_LOG_BYTES } from "./modules/logimport.mjs";
+import { combineKnock } from "./modules/knockmap.mjs";
 import { indexLog, graphData } from "./modules/loggraph.mjs";
 import { logReport, logCompareReport, vehicleReport, binCompareReport } from "./modules/report.mjs";
 import { EXPLAIN, REJECTS, ROLE_NAMES, GLOSSARY } from "./modules/explain.mjs";
@@ -35,7 +36,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.54.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.55.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -697,6 +698,19 @@ async function graphedLog(p, opts) {
   GRAPHED.delete(key); GRAPHED.set(key, log);
   while (GRAPHED.size > 3) GRAPHED.delete(GRAPHED.keys().next().value);
   return log;
+}
+
+// The knock in one log, kept: a map of one tune reads every log it has, and only
+// new or changed files should cost anything the second time.
+const KNOCKS = new Map();
+async function knockOf(p) {
+  const { mtimeMs, size } = await fsp.stat(p), key = JSON.stringify([p, mtimeMs, size]);
+  if (!KNOCKS.has(key)) {
+    const r = analyzeLog(await fsp.readFile(p, "utf8"), {});
+    KNOCKS.set(key, r.spark ? { spark: r.spark } : { error: r.error || r.reason || "it could not be analysed" });
+    if (KNOCKS.size > 300) KNOCKS.delete(KNOCKS.keys().next().value);
+  }
+  return KNOCKS.get(key);
 }
 
 async function logOpts(q) {
@@ -1391,6 +1405,22 @@ async function handleApi(req, res, url) {
     for (const [log, p] of [[a, pa], [b, pb]]) if (log?.error) return send(200, { ok: false, reason: `${path.basename(p)}: ${log.error}` });
     const want = q.get("channels") ? q.get("channels").split(",").map(Number) : null;
     return send(200, { ok: true, ...graphData(a, want, b) });
+  }
+
+  // ----- knock across every log of one tune -----
+  if (req.method === "GET" && url.pathname === "/api/knockmap") {
+    const id = q.get("vehicle") || "", rev = validRev(q.get("rev"));
+    const dir = safeJoin(REPO, path.join("vehicles", id, "datalogs"));
+    if (!id || !fs.existsSync(path.dirname(dir))) return send(404, { error: `unknown vehicle: ${id}` });
+    const names = (await listFiles(dir)).map(f => f.name).filter(n => n.match(/_(v\d{3})_/)?.[1] === rev);
+    const stem = n => n.replace(/\.[^.]+$/, "").toLowerCase(), isCsv = n => n.toLowerCase().endsWith(".csv");
+    const csv = names.filter(isCsv).sort(), logs = [];
+    for (const n of csv) {
+      try { logs.push({ file: n, ...(await knockOf(path.join(dir, n))) }); }
+      catch (e) { logs.push({ file: n, error: await describeReadError(path.join(dir, n), e) }); }
+    }
+    for (const n of names.filter(n => !isCsv(n) && !csv.some(c => stem(c) === stem(n)))) logs.push({ file: n, error: "only a .csv can be read here, so export one" });
+    return send(200, { ok: true, rev, ...combineKnock(logs, { tempUnit: (await readPrefs()).units?.temperature || "°F" }) });
   }
 
   // ----- before / after: two logs of the same vehicle -----

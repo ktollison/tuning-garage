@@ -100,6 +100,7 @@ export function logReport(r, meta = {}) {
   if (s?.present) {
     open("knock");
     out.push(!s.hasKnockChannel ? "**⚠ Knock NOT checked:** no knock retard channel in this log." : s.krSamples ? `**⚠ Knock retard on ${count(s.krSamples, "sample")} across ${count(s.eventCount, "event")}.** Worst ${s.worst.kr}° at ${s.worst.rpm} RPM.` : `No knock retard across ${s.runningSamples} running samples.`, "");
+    if (s.hasKnockChannel && s.coverage) out.push(s.coverage.text.replace(" and show “?”", ""), "");
     if (s.events?.length) out.push(table(["Time (s)", "Peak retard (°)", "RPM", `Load (${s.yUnit || "unit not stated"})`, `IAT (${s.iatUnit || "unit not stated"})`, "Samples"],
       s.events.map(e => [e.t, e.peakKr, e.rpmRange, e.load, e.iat, e.samples])), "");
     if (s.sparkSuggestions?.length) out.push("### Suggested spark change", "",

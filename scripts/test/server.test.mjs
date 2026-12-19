@@ -155,6 +155,22 @@ try {
     fs.rmSync(path.join(REPO, r.saved));
   }
 
+  console.log("— knock by tune —");
+  {
+    const H = "Time (s),Engine Speed (RPM),MAP (kPa),LTFT (%),STFT (%),ECT (F),TPS (%),Knock Retard (deg),Closed Loop";
+    const log = kr => [H, ...Array.from({ length: 60 }, (_, i) => `${i / 10},1800,40,1,1,195,50,${i === 30 ? kr : 0},1`)].join("\n");
+    const d = "vehicles/test-car/datalogs/", names = ["2026-02-01_v003_a.csv", "2026-02-02_v003_b.csv", "2026-02-03_v004_c.csv", "2026-02-04_v003_d.hpl", "2026-02-01_v003_a.hpl"];
+    put(d + names[0], log(0)); put(d + names[1], log(4)); put(d + names[2], log(9)); put(d + names[3], "x"); put(d + names[4], "x");
+    const ask = async q => { const r = await fetch(`${base}/api/knockmap?${new URLSearchParams(q)}`); return { status: r.status, ...(await r.json()) }; };
+    const k = await ask({ vehicle: "test-car", rev: "v003" });
+    t(k.used?.length === 2 && k.knocked[0].max === 4, `one tune's logs and no other's (${k.used?.length} logs, worst ${k.knocked?.[0]?.max}°)`);
+    t(k.left.length === 1 && k.left[0].file === names[3], "a .hpl with no .csv is named; one with its .csv is not");
+    put(d + names[1], log(6));
+    t((await ask({ vehicle: "test-car", rev: "v003" })).knocked[0].max === 6, "a changed log is read again");
+    t((await ask({ vehicle: "nope", rev: "v003" })).status === 404 && (await ask({ vehicle: "test-car", rev: "../x" })).status === 400 && (await ask({ vehicle: "test-car" })).status === 400, "an unknown vehicle or a crafted tune is refused");
+    for (const n of names) fs.rmSync(path.join(REPO, d + n));
+  }
+
   console.log("— a CRLF checkout parses like any other —");
   {
     const s = await (await fetch(`${base}/api/state`)).json();

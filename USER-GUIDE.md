@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.54.0**.*
+*Last checked against **v0.55.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -375,6 +375,14 @@ is a cell you can go and look at.
   however wrong VE is, so the error reads as zero, and on a MAF-primary tune
   those trims describe the MAF table anyway. Log a WOT pull, or a session with
   the MAF disabled, to get numbers here.
+
+**Knock by tune**, on the Datalogs tab, puts every log of one revision on one
+RPM × kPa map. A number is the highest knock retard seen there in any log. A dot
+is clean, meaning 1 s or more there without knock. A “?” is less than that, so it
+is untested, not clean, and a blank was never reached. The line below the map says
+how long you have spent at 80 kPa and above, where knock is likeliest. Logs that
+cannot be added in, such as one with no knock channel, are named with the reason.
+The knock map of a single log marks its “?” cells the same way.
 
 Four more tools sit on the same page:
 

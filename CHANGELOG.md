@@ -10,6 +10,23 @@ the public project.
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-19
+
+One knock map for every log of a tune, and knock maps that tell “clean” from
+“barely tested”.
+
+### Added
+
+- **Knock by tune**: every log of one revision on one RPM × kPa map, showing where
+  it has knocked and in how many logs, where it ran clean, and where there is too
+  little data to say. Logs that cannot be added in are named with the reason.
+
+### Changed
+
+- The knock map of a single log no longer shows a cell it passed through for under
+  1 s as clean. It shows “?”, and the page and saved report say how long the log
+  spent at 80 kPa and above, where knock is likeliest.
+
 ## [0.54.0] - 2026-12-19
 
 Upload a whole day's logs at once, each filed by when it was recorded and the tune
@@ -773,7 +790,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.54.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.55.0...HEAD
+[0.55.0]: https://github.com/ktollison/tuning-garage/compare/v0.54.0...v0.55.0
 [0.54.0]: https://github.com/ktollison/tuning-garage/compare/v0.53.0...v0.54.0
 [0.53.0]: https://github.com/ktollison/tuning-garage/compare/v0.52.0...v0.53.0
 [0.52.0]: https://github.com/ktollison/tuning-garage/compare/v0.51.0...v0.52.0

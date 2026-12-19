@@ -1159,6 +1159,13 @@ function datalogs() {
     <div id="logsum"></div>
   </div>
 
+  ${logTunes(v).length ? `<div class="card"><h2>Knock by tune</h2>
+    ${learn("knockMap")}
+    <div class="actions" style="margin-top:8px"><label for="knockRev" style="margin:0">Tune</label>
+      <select id="knockRev" style="width:auto" onchange="$('#knockmap').innerHTML=''">${logTunes(v).map(r => `<option value="${r}">${r}${r === "v000" ? " (stock)" : ""}</option>`).join("")}</select>
+      <button class="btn" onclick="knockShow()">Show the map</button></div>
+    <div id="knockmap"></div></div>` : ""}
+
   ${importForm()}
 
   <div class="card"><h2>Units</h2>
@@ -1635,7 +1642,8 @@ function sparkColor(v, min, max) {
 // tipFn lets each caller keep its own tooltip wording (units, axis names);
 // without it the grid would flatten every map to a bare number.
 function gridSvg(map, colorFn, fmt, enoughFn = () => true,
-                 tipFn = (c) => `${map.xRole || "x"} ${c.x}, ${map.yRole || "y"} ${c.y}: ${fmt(c)} (n=${c.n})`) {
+                 tipFn = (c) => `${map.xRole || "x"} ${c.x}, ${map.yRole || "y"} ${c.y}: ${fmt(c)} (n=${c.n})`,
+                 inkFn = () => "") {
   const cw = 48, chh = 24, padL = 58, padT = 18;
   const w = padL + map.xs.length * cw + 10, ht = padT + map.ys.length * chh + 26;
   const at = (x, y) => map.cells.find(c => c.x === x && c.y === y);
@@ -1646,7 +1654,7 @@ function gridSvg(map, colorFn, fmt, enoughFn = () => true,
       const cell = at(x, y); if (!cell) return "";
       return `<g${enoughFn(cell) ? "" : ` class="lowdata"`}><rect class="heatcell" x="${padL + c * cw}" y="${padT + r * chh}" width="${cw}" height="${chh}"
           fill="${colorFn(cell)}"><title>${esc(tipFn(cell))}</title></rect>
-        <text class="val" x="${padL + c * cw + cw / 2}" y="${padT + r * chh + 16}" text-anchor="middle">${fmt(cell)}</text></g>`;
+        <text class="val" x="${padL + c * cw + cw / 2}" y="${padT + r * chh + 16}" text-anchor="middle"${inkFn(cell) ? ` style="fill:${inkFn(cell)};font-weight:700"` : ""}>${fmt(cell)}</text></g>`;
     }).join("")).join("")}
   </svg>`;
 }
@@ -1718,12 +1726,49 @@ function pullsHtml(p, safety) {
 }
 
 // Knock outranks fuelling: it is the failure mode that destroys hardware.
+// Knock on a grid: a number is knock, a dot is clean, "?" is too little to say.
+function knockGrid(map, tip) {
+  const max = Math.max(...map.cells.map(c => c.max), 0.1);
+  return gridSvg(map, c => c.thin ? "transparent" : krColor(c.max, max), c => (c.max ? c.max.toFixed(1) : c.thin ? "?" : "·"), () => true, tip,
+    c => !c.max ? "" : c.max / max > 0.8 ? "#fff" : "var(--ink)");      // the worst cell is the reddest, and must be the easiest to read
+}
+
+// Every log of one tune on one map (app/modules/knockmap.mjs).
+const logTunes = v => [...new Set(v.datalogs.map(f => /\.csv$/i.test(f.name) && f.name.match(/_(v\d{3})_/)?.[1]).filter(Boolean))].sort().reverse();
+async function knockShow() {
+  const el = $("#knockmap"), rev = $("#knockRev").value, vehicle = VEHICLE;
+  el.innerHTML = `<div class="note" role="status">Reading every ${esc(rev)} log. Large ones take a few seconds each, the first time.</div>`;
+  let d;
+  try { d = await api(`/api/knockmap?${new URLSearchParams({ vehicle, rev })}`); } catch (e) { d = { error: e.message }; }
+  // the tune may have been changed, or the page left, while the logs were read
+  if (!el.isConnected || $("#knockRev").value !== rev) return;
+  el.innerHTML = d.error ? `<div class="empty">${esc(d.error)}</div>` : knockMapHtml(d, `vehicles/${vehicle}/datalogs/`);
+}
+// the analysis opens at the top of the page, out of sight from here
+function knockOpen(rel) { $("#logsum").scrollIntoView({ block: "start" }); return logAnalysis(rel); }
+function knockMapHtml(d, dir) {
+  const logs = n => `${n} log${n === 1 ? "" : "s"}`;
+  const open = f => `<a href="#" onclick="knockOpen(${jsq(dir + f)});return false">${esc(f)}</a>`;
+  const left = d.left.length ? `<div class="note" style="color:var(--warn)">⚠ Not on this map, so it says nothing about them:<ul>${d.left.map(l => `<li>${esc(l.file)}: ${esc(l.why)}</li>`).join("")}</ul></div>` : "";
+  if (!d.map) return `<div class="empty">None of these logs can show knock.</div>${left}`;
+  return `
+    <h3>${esc(d.rev)}: ${d.knocked.length ? `knock in ${d.knocked.length} of ${d.coverage.cells} cells` : "no knock retard recorded"}, from ${logs(d.used.length)}</h3>
+    ${left}
+    ${knockGrid(d.map, c => `${c.x}–${c.x + d.rpmBin} RPM, ${c.y}–${c.y + d.loadBin} kPa: ${c.max ? `up to ${c.max}° retard, in ${c.knockedIn.length} of ${logs(c.reached)}` : c.thin ? "not enough to call clean" : `clean in ${logs(c.reached)}`}, ${c.sec} s`)}
+    <div class="note">Highest knock retard in degrees, by RPM (across) and manifold pressure in kPa (up). ${esc(d.coverage.text)}</div>
+    ${d.knocked.length ? `<div style="overflow-x:auto"><table><tr><th>RPM</th><th>Load (kPa)</th><th>Highest retard</th><th>Knocked in</th><th>Hottest intake air while knocking (${esc(d.tempUnit)})</th><th>Logs</th></tr>
+      ${d.knocked.map(c => `<tr><td class="num">${c.x}–${c.x + d.rpmBin}</td><td class="num">${c.y}–${c.y + d.loadBin}</td><td class="num"><b>${c.max}°</b></td>
+        <td>${c.knockedIn.length} of ${logs(c.reached)}</td><td class="num">${c.iatMax ?? "—"}</td>
+        <td>${c.knockedIn.map(k => open(k.file)).join("<br>")}${c.heat ? `<div class="note">Likely heat: check the IAT spark-retard table first</div>` : ""}${c.light ? `<div class="note">Light throttle: possibly false knock</div>` : ""}</td></tr>`).join("")}</table></div>` : ""}
+    <details><summary>Logs used</summary><div style="overflow-x:auto"><table><tr><th>Log</th><th>Knock readings (s)</th><th>Events</th><th>Worst</th></tr>
+      ${d.used.map(l => `<tr><td>${open(l.file)}${l.note ? `<div class="note" style="color:var(--warn)">⚠ Knock retard ${esc(l.note)}</div>` : ""}</td><td class="num">${l.sec}</td><td class="num">${l.events}</td><td class="num">${l.worst ? l.worst + "°" : "none"}</td></tr>`).join("")}</table></div></details>`;
+}
+
 function sparkHtml(s) {
   if (!s) return "";
   if (!s.present) return `<div class="note" style="margin-top:12px">No spark or knock channels in this log — ${esc(s.reason)}. Add Knock Retard and Spark Advance to your channel list to see this section.</div>`;
 
   const knocked = s.krSamples > 0;
-  const krMax = s.krMap ? Math.max(...s.krMap.cells.map(c => c.max), 0.1) : 0;
 
   return `
     <h3 style="margin-top:18px">Spark &amp; knock${s.krChannel ? ` — ${esc(s.krChannel)}` : ""}</h3>
@@ -1733,7 +1778,7 @@ function sparkHtml(s) {
       : knocked ? `<div class="card" style="border-color:#d03b3b;margin:10px 0">
         <b style="color:#d03b3b">⚠ Knock retard on ${s.krSamples} sample${s.krSamples === 1 ? "" : "s"} across ${s.eventCount} event${s.eventCount === 1 ? "" : "s"}.</b>
         <div class="note" style="margin-top:4px">Worst: <b>${s.worst.kr}° retard</b> at ${s.worst.rpm} RPM${s.worst.load != null ? `, ${s.worst.load} ${esc(s.yUnit || "")}` : ""}${s.worst.iat != null ? `, IAT ${s.worst.iat} ${esc(s.iatUnit || "(unit not stated)")}` : ""}${s.worst.spark != null ? `, ${s.worst.spark}° advance` : ""}.</div></div>`
-      : `<div class="note">✅ No knock retard recorded across ${s.runningSamples.toLocaleString()} running samples.</div>`}
+      : `<div class="note">✅ No knock retard recorded across ${s.runningSamples.toLocaleString()} running samples.${s.coverage?.highSec === 0 ? ` <b style="color:var(--warn)">High load was not tested.</b>` : ""}</div>`}
 
     ${s.events.length ? `
       <h3>Knock events</h3>
@@ -1747,9 +1792,8 @@ function sparkHtml(s) {
 
     ${s.krMap ? `
       <h3>Knock retard map — RPM × ${esc(s.yRole?.toUpperCase() || "load")} (${esc(s.yUnit || "unit not stated")})</h3>
-      ${gridSvg(s.krMap, c => krColor(c.max, krMax), c => (c.max ? c.max.toFixed(1) : "·"), () => true,
-          c => `${c.x} RPM, ${c.y} ${s.yUnit || ""}: max ${c.max}° retard over ${c.n} samples`)}
-      <div class="note">The <b>highest</b> retard seen in each cell. A dot means none.</div>` : ""}
+      ${knockGrid(s.krMap, c => `${c.x} RPM, ${c.y} ${s.yUnit || ""}: max ${c.max}° retard in ${c.sec ?? "?"} s`)}
+      <div class="note">The <b>highest</b> retard seen in each cell. A dot means none. ${esc(s.coverage?.text || "")}</div>` : ""}
 
     ${s.sparkMap ? `
       <h3>Spark advance map — average ${esc(s.units.spark)}</h3>

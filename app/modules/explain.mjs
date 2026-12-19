@@ -12,7 +12,7 @@
 //   read  how to read it, folded away on the page
 //   next  what to do about it
 
-import { SAFETY_CHECKS, SAFETY, PULL, LEAN_DEFAULTS, SETUP_CHECK, WIDEBAND_VALID, WIDEBAND_DELAY, WIDEBAND_DEFAULT_STOICH,
+import { SAFETY_CHECKS, SAFETY, PULL, KNOCK, LEAN_DEFAULTS, SETUP_CHECK, WIDEBAND_VALID, WIDEBAND_DELAY, WIDEBAND_DEFAULT_STOICH,
   PCM_SILENCE, RESTART, HOLD, ROLE_NAMES, MIN_SAMPLES, SETTING_LIMITS } from "./loganalysis.mjs";
 import { GRAPH } from "./loggraph.mjs";
 
@@ -88,11 +88,24 @@ export const EXPLAIN = {
     line: "Knock is the last of the mixture exploding instead of burning smoothly. When the PCM hears it, it pulls timing; that is knock retard, in degrees of crankshaft rotation.",
     read: [
       "Maps show the highest retard in each cell, not the average. An average would hide one hard event among quiet samples.",
+      `“?” means no knock, but under ${KNOCK.minSec} s of readings there. That is untested, not clean.`,
       "Retard at high load is real until proven otherwise. At light load it is often the sensor hearing the road.",
       "Knock with hot intake air points at heat, so the IAT spark-retard table comes before the main timing table.",
       "Logged spark is a blend of the High and Low Octane tables, so it cannot be pinned on one of them.",
     ],
     next: "Resolve knock before fuelling work and before adding timing anywhere.",
+  },
+  knockMap: {
+    pageOnly: true,        // a picture of several logs; each log's own report carries its knock
+    title: "Knock by tune",
+    line: "Every log of one tune on one map: where it has knocked, where it has run clean, and where you have no proof yet.",
+    read: [
+      "A number is the highest retard seen there in any log, in degrees. One knock outweighs any amount of clean running.",
+      `A dot is clean: ${KNOCK.minSec} s or more there without knock. “?” is less than that, and a blank was never reached.`,
+      "Knock in several logs is a pattern. In one log of many it may be heat, a tank of poor fuel or a rough road, so look at that log.",
+      "Clean is only as good as the conditions. Cool-weather logs do not prove a hot day.",
+    ],
+    next: "Open the log that knocked. Then plan the next drive to fill in the “?” cells, adding load a little at a time.",
   },
   wideband: {
     title: "Wideband",
@@ -215,6 +228,7 @@ export const termsIn = text => GLOSSARY.filter(g => g.find.test(text));
 const title = id => `**${SAFETY_CHECKS.find(c => c.id === id).title}**`;
 export const DOC_FACTS = [
   { near: "**Wide-open pulls.** A pull is", says: [`${PULL.minTps} %`, `${PULL.minSec} s`, `${PULL.minRise} RPM`] },
+  { near: "**Knock by tune**", says: [`${KNOCK.minSec} s`, `${KNOCK.loadKpa} kPa`] },
   { near: "**Log graph.**", says: [`${HOLD.factor} of its usual intervals`, `${HOLD.minSec} s`, `${GRAPH.maxChannels} channels`] },
   { near: "**Injector duty cycle** is the share", says: ["÷ 1200", `${PULL.dutyWarnPct} %`] },
   { near: "Lean is judged against **what the PCM commanded**", says: [`${LEAN_DEFAULTS.marginPct}%`, `λ ${LEAN_DEFAULTS.limitLambda.toFixed(1)}`, `${LEAN_DEFAULTS.wotTps}%`] },

@@ -10,6 +10,7 @@
 
 import { detectUnit, convert, requireUnit } from "./units.mjs";
 import { compile } from "./expr.mjs";
+import { knockCoverage } from "./knockmap.mjs";
 
 // ---------- channel detection ----------
 // VCM Scanner column names vary by layout and are user-editable, so match
@@ -1410,6 +1411,25 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
 // filters throw data away (WOT, power enrichment), so this pass keeps those
 // rows. Cells report MAX knock retard, never the average — averaging a 6°
 // spike among zeros hides the event you needed to see.
+// A cell without knock counts as clean only after this long in it. Seconds, not
+// rows: loggers differ from 5 to 30 readings a second. And where load is high
+// enough that knock is most likely.
+export const KNOCK = { minSec: 1, loadKpa: 80, lightTps: 25 };
+
+// How long each row stands for, in seconds: until the next one, and never
+// longer than a reading may be held. Null when the log has no usable clock.
+function rowSeconds(parsed, ti) {
+  if (ti === undefined || ti === null || ti < 0) return null;
+  const k = /\bms\b|millisec/i.test(parsed.headers[ti] || "") ? 1 / 1000 : 1;
+  let prev = 0;
+  return parsed.rows.map((r, i) => {
+    const a = num(r, ti), b = i + 1 < parsed.rows.length ? num(parsed.rows[i + 1], ti) : null;
+    if (a !== null && b !== null && b > a) prev = Math.min((b - a) * k, HOLD.minSec);
+    else if (i + 1 < parsed.rows.length) return 0;      // a restarted or broken clock
+    return prev;
+  });
+}
+
 export function analyzeSpark(parsed, ch, channelUnits, opts = {}) {
   const krIdx = ch.knockRetard;
   if (krIdx === undefined && ch.spark === undefined)
@@ -1425,7 +1445,7 @@ export function analyzeSpark(parsed, ch, channelUnits, opts = {}) {
   const loadBin = opts.sparkLoadBin || (yRole === "map" && !yScale ? 2 : 10);
   const krThreshold = opts.krThreshold ?? 0.1;     // ° of retard that counts as knock
 
-  const krCells = new Map(), sparkCells = new Map();
+  const krCells = new Map(), sparkCells = new Map(), secs = rowSeconds(parsed, ch.time ?? parsed.timeIdx);
   const events = [];
   let cur = null, krSamples = 0, worst = null, running = 0;
   // GM knock retard is applied instantly and then DECAYS back toward zero.
@@ -1468,12 +1488,13 @@ export function analyzeSpark(parsed, ch, channelUnits, opts = {}) {
     if (rpm !== null && y !== null) {
       const key = `${Math.floor(rpm / rpmBin) * rpmBin}|${Math.floor(y / loadBin) * loadBin}`;
       if (kr !== null) {
-        const c = krCells.get(key) || { x: Math.floor(rpm / rpmBin) * rpmBin, y: Math.floor(y / loadBin) * loadBin, n: 0, max: 0, hits: 0, iatSum: 0, iatN: 0 };
-        c.n++;
+        const c = krCells.get(key) || { x: Math.floor(rpm / rpmBin) * rpmBin, y: Math.floor(y / loadBin) * loadBin, n: 0, sec: 0, max: 0, hits: 0, light: 0, iatSum: 0, iatN: 0 };
+        c.n++; c.sec += secs ? secs[i] : 0;
         // Credit the cell only where retard ROSE above its previous value.
         if (kr >= krThreshold && kr > prevKr + RISE) {
           if (kr > c.max) c.max = kr;
           c.hits++;
+          if (tps !== null && tps < KNOCK.lightTps) c.light++;
           if (iat !== null) { c.iatSum += iat; c.iatN++; }   // IAT at the moment of knock
         }
         krCells.set(key, c);
@@ -1507,7 +1528,7 @@ export function analyzeSpark(parsed, ch, channelUnits, opts = {}) {
     tps: round(e.tps, 1), sparkAtPeak: round(e.spark, 1),
     // Knock under light load rarely is knock — rough road and drivetrain
     // noise fool the sensors. Flag it for a human rather than judging it.
-    suspectFalse: e.tps !== null && e.tps < 25,
+    suspectFalse: e.tps !== null && e.tps < KNOCK.lightTps,
   })).sort((a, b) => b.peakKr - a.peakKr);
 
   // The documented Gen 3 procedure: subtract the knock retard seen in a cell
@@ -1523,7 +1544,10 @@ export function analyzeSpark(parsed, ch, channelUnits, opts = {}) {
     const iatAvg = c.iatN ? c.iatSum / c.iatN : null;
     const iatSuspect = iatAvg !== null && hotIatInLogUnit !== null && iatAvg >= hotIatInLogUnit;
     return {
-      ...c, max: round(c.max),
+      ...c, max: round(c.max), sec: secs ? round(c.sec) : null,
+      // no knock, and too little time there to call it clean
+      thin: !c.max && (secs ? c.sec < KNOCK.minSec - 1e-6 : c.n < 10),
+      lightOnly: c.hits > 0 && c.light === c.hits,
       // rounded to 0.5° — finer than the table resolution is false precision
       suggestedSparkDelta: c.max >= krThreshold ? -(Math.round(c.max * 2) / 2) : 0,
       iatWhileKnocking: iatAvg === null ? null : round(iatAvg),
@@ -1555,6 +1579,7 @@ export function analyzeSpark(parsed, ch, channelUnits, opts = {}) {
     eventCount: evs.length,
     worst,
     events: evs.slice(0, 25),
+    coverage: krCells.size ? knockCoverage(krList, loadUnit === "kPa" && yRole === "map") : null,
     krMap: krCells.size ? { cells: krList, ...axes(krList), valueUnit: "° crank (max retard in cell)",
                             suggestionUnit: "° crank to subtract from the High Octane table",
                             iatUnit, hotIatThreshold: hotIatInLogUnit === null ? null : round(hotIatInLogUnit) } : null,
