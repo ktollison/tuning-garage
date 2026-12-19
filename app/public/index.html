@@ -1750,14 +1750,17 @@ function widebandHtml(wb) {
     <div class="note">${scaleNote} · Fuel (display only): ${esc(wb.fuel.label)}, stoich ${wb.fuel.stoich} ·
       ${wb.commandedChannel ? `compared against ${esc(wb.commandedChannel)}${wb.commandedScale?.resolved || wb.commandedScale?.assumedLambda ? ` <span style="color:${wb.commandedScale.assumedLambda ? "var(--warn)" : "inherit"}">(${esc(wb.commandedScale.basis)})</span>` : ""}` : `<b style="color:var(--warn)">no commanded-AFR channel — measured values only, no error figure</b>`}</div>
     <div class="note">Wideband read at <b>${wb.stoichs?.wb?.value ?? "—"}</b> AFR = λ 1.00 (${esc(wb.stoichs?.wb?.basis || "")})
-      · PCM stoich <b>${wb.stoichs?.pcm ? wb.stoichs.pcm.value : "—"}</b>${wb.stoichs?.pcm ? ` (${esc(wb.stoichs.pcm.basis)})` : " (not needed — commanded is logged in λ)"}</div>
+      · PCM stoich <b>${wb.stoichs?.pcm ? wb.stoichs.pcm.value : "—"}</b>${wb.stoichs?.pcm ? ` (${esc(wb.stoichs.pcm.basis)})` : wb.pcmStoichMissing ? ` <b style="color:var(--warn)">(not established)</b>` : " (not needed — commanded is not in AFR)"}</div>
+    ${(wb.setupWarnings || []).map(s => `<div class="card" style="border-color:var(--warn);margin:10px 0"><b style="color:var(--warn)">⚠ ${esc(s.text)}</b></div>`).join("")}
+    ${wb.delay?.summary ? `<div class="note"${(wb.delay.ms === null || wb.delay.tooLong) && !wb.delay.manual ? ` style="color:var(--warn)"` : ""}>${esc(wb.delay.summary)}</div>` : ""}
     ${wb.wotDefinition.warmupExcluded ? `<div class="note">${wb.wotDefinition.warmupExcluded} rich warm-up samples (Fuel System Status “not ready” with the engine cold) were left out of the power-enrichment check.</div>` : ""}
 
     ${danger ? `<div class="card" style="border-color:#d03b3b;margin:10px 0">
       <b style="color:#d03b3b">⚠ ${wb.leanWotSamples} of ${wb.wotSamples} power-enrichment or wide-open-throttle samples ran more than ${wb.wotDefinition.leanMarginPct}% leaner than commanded, or leaner than λ ${wb.wotDefinition.leanLimitLambda}.</b>
       <div class="note" style="margin-top:4px">Leanest point: <b>λ ${wb.worstWot.lambda}</b> (${(wb.worstWot.lambda * wb.fuel.stoich).toFixed(1)} AFR) at ${wb.worstWot.rpm} RPM${wb.worstWot.commanded ? `, where λ ${wb.worstWot.commanded} was commanded` : ""}.
       Lean at high load is how engines get hurt — treat this as a stop-and-investigate, not a tuning nicety. Check fuel supply and injector sizing before adding timing.</div>
-    </div>` : (wb.wotSamples ? `<div class="note">✅ No WOT samples more than ${wb.wotDefinition.leanMarginPct}% leaner than commanded, or leaner than λ ${wb.wotDefinition.leanLimitLambda}, across ${wb.wotSamples} samples.</div>` : `<div class="note">No power-enrichment or wide-open-throttle samples in this log (PE active${wb.wotDefinition.enrichmentProxy ? ", commanded richer than λ 0.98" : ""}, or throttle ≥ ${wb.wotDefinition.tpsThresholdPct}%).</div>`)}
+    </div>` : (wb.wotSamples && !wb.wotCompared ? `<div class="note"><b style="color:var(--warn)">⚠ Not checked against commanded:</b> none of the ${wb.wotSamples} enrichment samples had a usable commanded mixture. None was leaner than λ ${wb.wotDefinition.leanLimitLambda}, which does not show the engine is on target.</div>`
+      : wb.wotSamples ? `<div class="note">${(wb.setupWarnings || []).length ? "No enrichment samples read" : "✅ No WOT samples"} more than ${wb.wotDefinition.leanMarginPct}% leaner than commanded, or leaner than λ ${wb.wotDefinition.leanLimitLambda}, across ${wb.wotCompared} compared samples${(wb.setupWarnings || []).length ? " — but see the warning above before relying on that" : ""}.</div>` : `<div class="note">No power-enrichment or wide-open-throttle samples in this log (PE active${wb.wotDefinition.enrichmentProxy ? ", commanded richer than λ 0.98" : ""}, or throttle ≥ ${wb.wotDefinition.tpsThresholdPct}%).</div>`)}
 
     ${wb.wot.length ? `
       <h3>Wide-open throttle by RPM</h3>
@@ -1776,7 +1779,7 @@ function widebandHtml(wb) {
       <div class="note">Over ${wb.closedLoopCheck.samples} closed-loop samples the wideband measured
         <b>λ ${wb.closedLoopCheck.avgMeasuredLambda}</b> (${wb.closedLoopCheck.avgMeasuredAfr} AFR) against
         <b>λ ${wb.closedLoopCheck.avgCommandedLambda}</b> commanded — ${wb.closedLoopCheck.errorPct > 0 ? "+" : ""}${wb.closedLoopCheck.errorPct}%.
-        ${Math.abs(wb.closedLoopCheck.errorPct) > 3
+        ${Math.abs(wb.closedLoopCheck.errorPct) > 2
           ? `<b style="color:var(--warn)">The narrowband loop thinks it is on target while the wideband disagrees</b> — suspect the O2 sensors, the commanded table, or wideband calibration before trusting the trim corrections above.`
           : `Consistent with the trim data, so the fuelling corrections above rest on solid ground.`}</div>` : ""}
 
@@ -1784,11 +1787,15 @@ function widebandHtml(wb) {
       <div><label>Fuel (sets stoich for AFR)</label><select id="wbFuel">${Object.entries(STATE.fuels || {}).map(([k, f]) =>
         `<option value="${esc(k)}" ${wb.fuel.key === k ? "selected" : ""}>${esc(f.label)} — ${f.stoich}</option>`).join("")}</select></div>
       <div><label>Wideband scale</label><select id="wbScale">${["", "afr", "lambda", "eq"].map(s =>
-        `<option value="${s}" ${wb.scale.scale === s ? "selected" : ""}>${s === "" ? "auto-detect" : s}</option>`).join("")}</select></div>
+        `<option value="${s}" ${wb.scale.basis === "set manually" && wb.scale.scale === s ? "selected" : ""}>${s === "" ? "auto-detect" : s}</option>`).join("")}</select></div>
+      <div><label>Commanded scale</label><select id="wbCmdScale">${["", "afr", "lambda", "eq"].map(s =>
+        `<option value="${s}" ${wb.commandedScale?.basis === "set manually" && wb.commandedScale.scale === s ? "selected" : ""}>${s === "" ? "auto-detect" : s}</option>`).join("")}</select></div>
+      <div><label>PCM stoich (AFR, blank = from the log)</label><input id="wbPcmStoich" type="number" step="0.01" placeholder="from the log" value="${wb.stoichs?.pcm?.basis === "set manually" ? wb.stoichs.pcm.value : ""}"></div>
       <div><label>WOT throttle (%)</label><input id="wbTps" type="number" value="${wb.wotDefinition.tpsThresholdPct}"></div>
       <div><label>Lean of commanded (%)</label><input id="wbMargin" type="number" step="0.5" value="${wb.wotDefinition.leanMarginPct}"></div>
       <div><label>Absolute lean limit (λ)</label><input id="wbLean" type="number" step="0.01" value="${wb.wotDefinition.leanLimitLambda}"></div>
       <div><label>Wideband displays AFR at</label><input id="wbStoich" type="number" step="0.01" value="${wb.stoichs?.wb?.value ?? 14.7}"></div>
+      <div><label>Wideband delay (ms, blank = measure)</label><input id="wbDelay" type="number" min="0" step="10" placeholder="measure" value="${wb.delay?.manual ? wb.delay.ms : ""}"></div>
     </div>
     <div class="actions"><button class="btn" onclick="rerunWideband()">Re-run wideband</button></div>
     <div class="note">${esc(wb.note)}</div>`;
@@ -1834,6 +1841,9 @@ async function rerunWideband() {
     wotLeanLambda: $("#wbLean").value,
     wotLeanMarginPct: $("#wbMargin").value,
     widebandStoich: $("#wbStoich").value,
+    widebandDelayMs: $("#wbDelay").value,
+    commandedScale: $("#wbCmdScale").value,
+    pcmStoich: $("#wbPcmStoich").value,
   });
 }
 

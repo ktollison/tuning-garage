@@ -577,7 +577,154 @@ export function makeWidebandReader(parsed, ch, scale, stoich, opts = {}) {
     if (t !== null && lastBad !== null && t - lastBad < W.settleSec) { stats.settling++; continue; }
     values.set(row, l);
   }
-  return { read: row => values.get(row) ?? null, stats };
+  const delay = (opts.widebandDelayMs || 0) / 1000;
+  if (!delay || ti === undefined || ti < 0) return { read: row => values.get(row) ?? null, source: row => row, stats, delayMs: 0 };
+  // Compensate the sensor's delay: the mixture made at time t reaches the
+  // wideband at t + delay, so row t is paired with the reading taken then.
+  // A row with no reading within 0.25 s of that moment gets none — a session
+  // break or the end of the log, never a reading from somewhere else.
+  const rows = parsed.rows, shifted = new Map(), source = new Map();
+  let j = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const t = num(rows[i], ti);
+    if (t === null) continue;
+    const want = t + delay;
+    while (j < rows.length && !(num(rows[j], ti) >= want)) j++;
+    if (j >= rows.length) break;
+    // the NEAREST row (a tie goes to the earlier one): taking the next row
+    // instead rounded a 150 ms shift up to 200 on a 100 ms grid
+    let k = j;
+    const prevT = j > 0 ? num(rows[j - 1], ti) : null;
+    if (prevT !== null && want - prevT <= num(rows[j], ti) - want + 1e-6) k = j - 1;
+    if (Math.abs(num(rows[k], ti) - want) > 0.25) continue;
+    source.set(rows[i], rows[k]);
+    const v = values.get(rows[k]);
+    if (v !== undefined) shifted.set(rows[i], v);
+  }
+  // source(row): the row whose wideband reading belongs to this one, for
+  // anything that reads the column itself (math channels)
+  return { read: row => shifted.get(row) ?? null, source: row => source.get(row) ?? null, stats, delayMs: Math.round(delay * 1000) };
+}
+
+// ---------- wideband delay ----------
+// The exhaust takes time to reach the sensor, and the controller time to
+// answer: a wideband reports the mixture of a few hundred milliseconds ago.
+// Compared with commanded λ on the SAME row, every step into enrichment reads
+// lean until the sensor catches up — on a log of short enrichment stabs, that
+// alone can look like a lean engine. MegaLogViewer has a "wideband delay"
+// setting for the same reason.
+//
+// Measured, not assumed, from the log's own enrichment entries: the moment the
+// PCM's command drops from stoichiometric to rich and stays there, and the
+// moment the wideband has covered half of its own step. Halfway along the
+// sensor's OWN step makes the timing independent of how rich it settles — a
+// sensor that ends 6 % lean of command still times correctly.
+//
+// The command's own timestamp is not exact. HP Tuners logged commanded λ every
+// ~230 ms against the AEM's 10 ms on a real log, and the wideband moved rich
+// 0.1 s BEFORE the commanded sample that showed the step: the PCM had changed
+// its command somewhere in the gap. So the step is placed in the middle of
+// the gap since the previous commanded sample, and the result carries ± half
+// that interval — a delay smaller than that cannot be told from zero.
+//
+// Two numbers come out. The sensor's delay is reported. The shift APPLIED is
+// measured from the logged command instead, because that is what each row is
+// compared with: between samples the command is held, so on the rows it runs
+// late by about half an interval, and pairing them needs that much less shift.
+export const WIDEBAND_DELAY = {
+  minEvents: 3,          // fewer entries than this and no delay is applied
+  beforeSec: 1,          // stoichiometric for this long before the entry
+  holdSec: 2,            // and rich for at least this long after it
+  settleFromSec: 1,      // the sensor's settled reading: from here…
+  settleToSec: 2,        // …to here after the entry
+  minStep: 0.03,         // λ the sensor must move for an entry to count
+  maxSec: 2,             // a longer apparent delay is not a delay
+  // Widebands answer within a few hundred ms. A longer measured lag is as
+  // likely an engine that really runs lean at the start of every enrichment,
+  // and shifting it away would hide the very thing to look for.
+  maxAutoSec: 0.7,
+};
+
+// One sentence, shared by the screen and the saved report.
+export function delaySummary(d) {
+  if (!d) return "";
+  if (d.manual) return d.ms
+    ? `Wideband delay: ${d.ms} ms, set manually — measured λ is paired with commanded λ from ${d.ms} ms earlier.`
+    : "Wideband delay: compensation turned off (set to 0) — measured and commanded λ are compared on the same row.";
+  if (d.ms === null) return `Wideband delay: not measured — ${d.reason}. Not compensated, so the first moments of each step into enrichment can read lean. Set it by hand if you know it.`;
+  const pm = d.plusMinusMs ? ` ± ${d.plusMinusMs} ms` : "";
+  const how = `from ${d.events} steps into enrichment (each ${d.rangeMs[0]}–${d.rangeMs[1]} ms)`;
+  if (d.tooLong) return `Wideband delay: ${d.ms} ms${pm}, measured ${how} — too long to be taken for sensor delay. Either the sensor is slow, or the engine really runs lean at the start of every enrichment. Not compensated, so nothing is hidden: set the delay by hand only if you know the sensor is that slow.`;
+  const applied = d.applied
+    ? ` Each row is paired with the wideband reading ${d.applied} ms later${d.applied !== d.ms ? " — less than the delay, because commanded λ is held between its samples and so already runs late on the rows" : ""}, so a step into enrichment is not read as lean while the sensor catches up.`
+    : " No shift is needed to line the rows up.";
+  return d.belowResolution
+    ? `Wideband delay: ${d.ms} ms${pm}, measured ${how} — too small to tell from zero at this log's commanded-λ logging rate, so it cannot explain a lean reading that lasts longer than that.${applied}`
+    : `Wideband delay: ${d.ms} ms${pm}, measured ${how}.${applied}`;
+}
+
+export function estimateWidebandDelay(parsed, ch, scales, stoichs, opts = {}, cmdIntervalSec = 0) {
+  const D = { ...WIDEBAND_DELAY, ...(opts.widebandDelayLimits || {}) };
+  const none = reason => ({ ms: null, applied: 0, events: 0, reason });
+  if (ch.widebandAfr === undefined) return none("no wideband channel");
+  if (ch.commandedAfr === undefined) return none("no commanded-mixture channel to time the sensor against");
+  const ti = ch.time ?? parsed.timeIdx;
+  if (ti === undefined || ti < 0) return none("no time column");
+  const raw = makeWidebandReader(parsed, ch, scales?.wb?.scale, stoichs?.wb?.value, { ...opts, widebandDelayMs: 0 });
+  const T = [], C = [], W = [];
+  for (const row of parsed.rows) {
+    const t = num(row, ti);
+    if (t === null) continue;
+    T.push(t);
+    C.push(toLambda(num(row, ch.commandedAfr), scales?.cmd?.scale, stoichs?.pcm?.value));
+    W.push(raw.read(row));
+  }
+  const med = a => { const v = a.filter(x => x !== null).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : null; };
+  const span = (from, to, arr) => { const out = []; for (let k = 0; k < T.length; k++) if (T[k] >= from && T[k] <= to) out.push(arr[k]); return out; };
+  const delays = [], shifts = [];
+  for (let i = 1; i < T.length; i++) {
+    if (C[i] === null || C[i - 1] === null || !(C[i - 1] >= 0.98 && C[i] < 0.98)) continue;
+    const t0 = T[i], tLo = t0 - cmdIntervalSec;    // the command changed in (tLo, t0]
+    const before = span(t0 - D.beforeSec, t0 - 1e-6, C), after = span(t0, t0 + D.holdSec, C);
+    if (!before.length || before.some(c => c === null || c < 0.98)) continue;
+    if (!after.length || after.some(c => c === null || c >= 0.98) || T.at(-1) < t0 + D.holdSec) continue;
+    const w0 = med(span(tLo - D.beforeSec, tLo, W)), w1 = med(span(t0 + D.settleFromSec, t0 + D.settleToSec, W));
+    if (w0 === null || w1 === null || w0 - w1 < D.minStep) continue;
+    const mid = (w0 + w1) / 2;
+    let i0 = i; while (i0 > 0 && T[i0 - 1] > tLo) i0--;
+    for (let k = i0; k < T.length && T[k] <= t0 + D.maxSec; k++) {
+      if (W[k] === null || W[k] > mid) continue;
+      // linear between the last reading above halfway and this one
+      let tc = T[k];
+      for (let b = k - 1; b >= i0 - 1 && b >= 0; b--) {
+        if (W[b] === null) continue;
+        if (W[b] > mid) tc = T[b] + (T[k] - T[b]) * (W[b] - mid) / (W[b] - W[k]);
+        break;
+      }
+      delays.push(Math.max(0, tc - (t0 - cmdIntervalSec / 2)));
+      shifts.push(tc - t0);
+      break;
+    }
+  }
+  if (delays.length < D.minEvents)
+    return none(`only ${delays.length} clean step${delays.length === 1 ? "" : "s"} into enrichment (stoichiometric for ${D.beforeSec} s, then rich for ${D.holdSec} s or more) — ${D.minEvents} are needed to measure it`);
+  delays.sort((a, b) => a - b); shifts.sort((a, b) => a - b);
+  const ms = Math.round(delays[delays.length >> 1] * 1000 / 10) * 10;
+  // never a negative shift: a wideband that seems to LEAD the command is the
+  // command's logging, not a sensor that sees the future
+  // On a resampled log the shift is a whole number of rows, and a half rounds
+  // DOWN — the smaller shift, never more compensation than was measured.
+  const grid = parsed.resampled?.intervalMs ? parsed.resampled.intervalMs / 1000 : 0;
+  const rawShift = shifts[shifts.length >> 1];
+  const applied = Math.max(0, grid ? Math.round((Math.ceil(rawShift / grid - 0.5 - 1e-9)) * grid * 1000)
+                                   : Math.round(rawShift * 1000 / 10) * 10);
+  const plusMinus = Math.round(cmdIntervalSec * 1000 / 2);
+  const tooLong = ms > D.maxAutoSec * 1000;
+  return { ms, applied: tooLong ? 0 : applied, tooLong, events: delays.length, plusMinusMs: plusMinus,
+           rangeMs: [Math.round(delays[0] * 1000), Math.round(delays.at(-1) * 1000)],
+           belowResolution: ms <= plusMinus,
+           basis: `measured: median of ${delays.length} steps into enrichment, from the command changing to the wideband reaching halfway to its new reading` +
+             (plusMinus ? `; commanded λ was logged every ${Math.round(cmdIntervalSec * 1000)} ms, so ± ${plusMinus} ms` : "") };
 }
 
 // ---------- filtering ----------
@@ -945,12 +1092,15 @@ function resolveCommandedRatio(parsed, ch, s) {
   return s;
 }
 
+// the upstream narrowband O2 sensors, in volts
+const narrowbands = parsed => parsed.headers.map((h, i) => ({ h, i }))
+  .filter(({ h }) => /\bo2\b/i.test(h) && /(b(ank)?\s*[12]\s*s(ensor)?\s*1)\b|b[12]s1/i.test(h) && detectUnit(h)?.unit === "V")
+  .map(({ i }) => i);
+
 function resolveWidebandRatio(parsed, ch, s, cmdScale, opts) {
   const x = ch.widebandAfr;
   const plausible = v => v > 0.55 && v < 1.8;       // either reading; excludes the off/heating floor
-  const o2 = parsed.headers.map((h, i) => ({ h, i }))
-    .filter(({ h }) => /\bo2\b/i.test(h) && /(b(ank)?\s*[12]\s*s(ensor)?\s*1)\b|b[12]s1/i.test(h) && detectUnit(h)?.unit === "V")
-    .map(({ i }) => i);
+  const o2 = narrowbands(parsed);
   if (o2.length) {
     const hi = [], lo = [];
     for (const r of parsed.rows) {
@@ -1002,6 +1152,86 @@ export function resolveScales(parsed, ch, opts = {}) {
   return out;
 }
 
+// ---------- does the stated setup agree with the data? ----------
+// A declared unit or a manual setting is believed, and until 0.50.0 nothing
+// checked it. A commanded channel labelled λ but logging EQ turned a 10 % lean
+// engine into "0 lean samples, −20.5 %". These checks never change a scale —
+// they say, loudly, that the data contradicts it. Each is worded both ways,
+// because a wideband reading lean while rich is commanded may be a wrong scale
+// and may be an engine running out of fuel.
+export const SETUP_CHECK = {
+  minRows: 20,
+  wbLeanerPct: 3,       // measured this much LEANER while rich is commanded
+  o2Pct: 3,             // the same against the narrowbands, which switch faster than a wideband answers
+  closedLoopPct: 2,     // wideband off λ 1.00 in closed loop by more than this
+  closedLoopRows: 200,
+};
+export function checkMixtureSetup(parsed, ch, scales, stoichs, opts = {}) {
+  const S = { ...SETUP_CHECK, ...(opts.setupCheck || {}) };
+  const out = [], bad = new Set();
+  const name = role => `“${parsed.headers[ch[role]]}”`;
+  const LABEL = { lambda: "λ", eq: "EQ", afr: "AFR" };
+  const how = s => (s.basis === "set manually" ? "set to" : "read as");
+  const push = (role, kind, text) => { bad.add(role); out.push({ role, kind, text }); };
+  const running = r => { const v = num(r, ch.rpm); return v === null || v >= 400; };
+  const med = a => a.slice().sort((x, y) => x - y)[a.length >> 1];
+
+  // 1. magnitude: λ and EQ sit near 1, AFR near 14.7 — a factor of ~15 apart
+  for (const [role, s] of [["commandedAfr", scales.cmd], ["widebandAfr", scales.wb]]) {
+    if (ch[role] === undefined || !s?.scale) continue;
+    const v = parsed.rows.filter(running).map(r => num(r, ch[role])).filter(x => x !== null && x > 0);
+    if (v.length < S.minRows) continue;
+    const m = med(v);
+    if (s.scale === "afr" ? m < 3 : m > 5)
+      push(role, "magnitude", `${name(role)} is ${how(s)} ${LABEL[s.scale] || "λ"}, but its values centre on ${m.toFixed(2)}, which is ${s.scale === "afr" ? "a λ or EQ figure" : "an AFR"}. Every lean/rich figure from it is wrong until its scale is corrected in the wideband options.`);
+  }
+
+  // 2. commanded direction: against a paired commanded AFR, or wide-open throttle
+  const cmd = scales.cmd;
+  if (ch.commandedAfr !== undefined && !bad.has("commandedAfr") && ["lambda", "eq"].includes(cmd?.scale) && !cmd.resolved) {
+    const seen = resolveCommandedRatio(parsed, ch, null);
+    if (seen && seen.scale !== cmd.scale)
+      push("commandedAfr", "direction", `${name("commandedAfr")} is ${how(cmd)} ${LABEL[cmd.scale]}, but the log says it is ${LABEL[seen.scale]} (${seen.basis.replace(/^no unit stated; (λ|EQ), /, "")}). λ and EQ run in opposite directions, so lean and rich may be SWAPPED in every figure. Set the commanded scale in the wideband options.`);
+  }
+
+  // 3. measured direction: it must not go leaner when the PCM commands rich.
+  // With the commanded channel itself in doubt it proves nothing, so then — or
+  // with no enrichment in the log — the narrowbands are asked instead.
+  if (ch.widebandAfr !== undefined && !bad.has("widebandAfr")) {
+    const reader = makeWidebandReader(parsed, ch, scales.wb?.scale, stoichs?.wb?.value, { ...opts, widebandDelayMs: 0 });
+    const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+    const inverted = (rich, ref, pct, what) => {
+      if (rich.length < S.minRows || ref.length < S.minRows) return null;
+      const a = avg(rich), b = avg(ref);
+      if (a > b * (1 + pct / 100))
+        push("widebandAfr", "direction", `${name("widebandAfr")} is ${how(scales.wb)} ${LABEL[scales.wb.scale] || "λ"}, and on that scale it gets LEANER ${what(a.toFixed(3), b.toFixed(3))}. Either its scale or wiring runs backwards, and lean and rich are SWAPPED in every figure, or the engine really goes lean there. Treat it as lean until you have settled which.`);
+      return true;
+    };
+    let judged = null;
+    if (ch.commandedAfr !== undefined && !bad.has("commandedAfr") && cmd?.scale) {
+      const rich = [], ref = [];
+      for (const r of parsed.rows) {
+        const w = reader.read(r), c = toLambda(num(r, ch.commandedAfr), cmd.scale, stoichs?.pcm?.value);
+        if (w === null || c === null || !running(r)) continue;
+        if (c < 0.95) rich.push(w); else if (Math.abs(c - 1) <= 0.01) ref.push(w);
+      }
+      judged = inverted(rich, ref, S.wbLeanerPct, (a, b) => `when the PCM commands rich (λ ${a} against λ ${b} at stoichiometric)`);
+    }
+    const o2 = narrowbands(parsed);
+    if (!judged && o2.length) {
+      const hi = [], lo = [];
+      for (const r of parsed.rows) {
+        const w = reader.read(r), v = o2.map(i => num(r, i)).filter(x => x !== null);
+        if (w === null || !v.length || !running(r)) continue;
+        const o = avg(v);
+        if (o > 0.6) hi.push(w); else if (o < 0.3) lo.push(w);
+      }
+      inverted(hi, lo, S.o2Pct, (a, b) => `when the narrowband O2 sensors read rich (λ ${a} against λ ${b} when they read lean)`);
+    }
+  }
+  return out;
+}
+
 export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
   const wbIdx = ch.widebandAfr, cmdIdx = ch.commandedAfr;
   if (wbIdx === undefined) return { present: false, reason: "no wideband channel found in this log" };
@@ -1024,7 +1254,7 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
   const wotTps = opts.wotTps ?? 80;                 // % throttle counted as WOT
 
   const wotByRpm = new Map();
-  let wotSamples = 0, leanWotSamples = 0, worstWot = null;
+  let wotSamples = 0, wotCompared = 0, leanWotSamples = 0, worstWot = null;
   const leanRuns = [];
   const clPairs = [];
   const loop = makeLoopReader(parsed, ch);
@@ -1072,7 +1302,7 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
       // The error must come from PAIRED samples. Averaging every wideband row
       // against only the rows that also carried commanded compared two
       // different populations, and inflated an on-target bin to 14.7% lean.
-      if (cmd !== null) { b.pairN++; b.pairWb += wb; b.pairCmd += cmd; }
+      if (cmd !== null) { b.pairN++; b.pairWb += wb; b.pairCmd += cmd; wotCompared++; }
       if (b.leanest === null || wb > b.leanest) b.leanest = wb;
       wotSamples++;
       if (wb > leanLimit || (cmd !== null && wb > cmd * (1 + leanMargin / 100))) {
@@ -1133,10 +1363,12 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
                        ? (loop ? "commanded mixture richer than λ 0.98 while Fuel System Status reports open loop, excluding warm-up — no PE channel was logged"
                                : "commanded mixture richer than λ 0.98 — no PE channel was logged") : null,
                      warmupExcluded },
-    wotSamples, leanWotSamples,
+    wotSamples, wotCompared, leanWotSamples,
+    pcmStoichMissing: cmdScale?.scale === "afr" && !stoichs.pcm,
     worstWot,
     leanRuns,
     sensorInvalid: wbReader.stats,
+    delay: opts.widebandDelay || { ms: wbReader.delayMs, applied: wbReader.delayMs, basis: wbReader.delayMs ? "set by the caller" : "not compensated" },
     wot,
     closedLoopCheck,
     closedLoopBasis: ch.closedLoop !== undefined
@@ -1384,7 +1616,28 @@ function rankPool(role, pool, parsed, taken) {
   return { pool: ok.map(c => c.i), refused };
 }
 
-export function analyze(text, opts = {}) {
+// Hand-typed settings that cannot be right are refused, not used: a stoich of
+// 1.47 reads every mixture ten times lean, and a 5,000 ms "delay" pairs each
+// row with a different part of the drive. The range covers every fuel the app
+// lists (methanol is the lowest, 6.4) with room for natural gas (about 17).
+const SETTING_LIMITS = {
+  widebandStoich: [5, 18, "the wideband's display stoich", "AFR"],
+  pcmStoich: [5, 18, "the PCM's stoich", "AFR"],
+  widebandDelayMs: [0, 2000, "the wideband delay", "ms"],
+};
+function sanitizeSettings(opts) {
+  const clean = { ...opts }, notes = [];
+  for (const [k, [lo, hi, label, unit]] of Object.entries(SETTING_LIMITS)) {
+    if (clean[k] === undefined || clean[k] === null) continue;
+    if (Number.isFinite(+clean[k]) && +clean[k] >= lo && +clean[k] <= hi) continue;
+    notes.push(`${clean[k]} ${unit} was entered for ${label}, outside ${lo}–${hi} ${unit}. It was NOT used; the app's own figure was used instead.`);
+    delete clean[k];
+  }
+  return { opts: clean, notes };
+}
+
+export function analyze(text, rawOpts = {}) {
+  const { opts, notes: settingNotes } = sanitizeSettings(rawOpts);
   const raw = parseCsv(text);
   if (!raw.headers.length) return { error: "no data rows in this CSV" };
   // Interval-logged files have no row where all the needed channels coexist,
@@ -1451,8 +1704,18 @@ export function analyze(text, opts = {}) {
   const missing = ["mafHz", "ltft", "stft", "ect", "closedLoop", "pe", "tps", "rpm"].filter(r => ch[r] === undefined);
   // λ or EQ decided once, from the data where possible, and used everywhere
   const scales = resolveScales(parsed, ch, opts);
-  const ctx = { ...opts, scales };
+  // the wideband's delay, decided once — a number in opts is the user's own
+  const manualDelay = Number.isFinite(opts.widebandDelayMs) && opts.widebandDelayMs >= 0;
+  // how often commanded λ was really logged — from the raw rows, before densify held it
+  const rawIv = ch.commandedAfr !== undefined ? updateIntervals(raw, raw.timeIdx ?? ch.time ?? 0)[ch.commandedAfr] || 0 : 0;
+  const widebandDelay = manualDelay
+    ? { ms: opts.widebandDelayMs, applied: opts.widebandDelayMs, basis: opts.widebandDelayMs ? "set manually" : "turned off (set to 0)", manual: true }
+    : estimateWidebandDelay(parsed, ch, scales, resolveStoichs(parsed, ch, opts), opts, rawIv);
+  widebandDelay.summary = delaySummary(widebandDelay);
+  const setup = checkMixtureSetup(parsed, ch, scales, resolveStoichs(parsed, ch, opts), opts);
+  const ctx = { ...opts, scales, widebandDelayMs: widebandDelay.applied || 0, widebandDelay };
   const filtered = filterRows(parsed, ch, opts.filters, channelUnits, scales);
+  filtered.warnings.unshift(...settingNotes, ...setup.map(s => s.text));
   for (const [s, role] of [[scales.cmd, "commandedAfr"], [scales.wb, "widebandAfr"]])
     if (s?.assumedLambda)
       filtered.warnings.push(`“${parsed.headers[ch[role]]}” states no unit and the log holds no evidence of which way it runs, so it was read as λ (below 1.00 = rich, the SAE convention). If it is EQ (above 1.00 = rich), every lean/rich figure is INVERTED — set its scale in the wideband options.`);
@@ -1473,7 +1736,29 @@ export function analyze(text, opts = {}) {
       : `“${s.column}” was logged but contains no samples, so the ${s.role} check was skipped. The channel is in your scanner layout but the device never reported.`);
   const loopCheck = crossCheckLoop(parsed, ch, ctx);
   const wideband = analyzeWideband(parsed, ch, channelUnits, ctx);
-  if (wideband.present && wideband.sensorInvalid?.implausible) {
+  if (wideband.present) {
+    const setupText = [...setup];
+    // Closed loop holds the engine at λ 1.00 by the narrowbands, so a wideband
+    // that averages something else there carries the same bias everywhere.
+    const c = wideband.closedLoopCheck;
+    if (!setup.length && c && c.samples >= SETUP_CHECK.closedLoopRows && Math.abs(c.errorPct) > SETUP_CHECK.closedLoopPct) {
+      const fits = wideband.scale.scale === "afr" ? ` If it displays AFR on another stoich, ${(wideband.stoichs.wb.value * c.avgMeasuredLambda / c.avgCommandedLambda).toFixed(2)} would fit.` : "";
+      setupText.push({ role: "widebandAfr", kind: "bias", text: `In closed loop “${wideband.channel}” averages ${Math.abs(c.errorPct)} % ${c.errorPct > 0 ? "LEANER" : "RICHER"} than the PCM holds (${c.samples.toLocaleString()} samples). The same bias is probably in the enrichment figures, where it ${c.errorPct > 0 ? "shows lean that is not there" : "HIDES the same amount of lean"}.${fits} Otherwise check the wideband's calibration, exhaust leaks and the O2 sensors.` });
+      filtered.warnings.push(setupText.at(-1).text);
+    }
+    if (wideband.pcmStoichMissing) {
+      setupText.push({ role: "commandedAfr", kind: "stoich", text: `“${wideband.commandedChannel}” is commanded AFR and the PCM's stoichiometric ratio could not be established from this log, so nothing could be compared with commanded. Set “PCM stoich” in the wideband options.` });
+      filtered.warnings.push(setupText.at(-1).text);
+    }
+    wideband.setupWarnings = setupText;
+    // what the shift changed, so a lean sample can never vanish unannounced
+    if (ctx.widebandDelayMs) {
+      const before = analyzeWideband(parsed, ch, channelUnits, { ...ctx, widebandDelayMs: 0 });
+      wideband.delay.leanWithout = before.leanWotSamples;
+      wideband.delay.summary += ` Samples lean of commanded: ${wideband.leanWotSamples} with the shift, ${before.leanWotSamples} without it.`;
+    }
+  }
+  if (wideband.present && wideband.sensorInvalid?.implausible && !setup.some(s => s.role === "widebandAfr" && s.kind === "magnitude")) {
     const v = wideband.sensorInvalid;
     filtered.warnings.push(`“${wideband.channel}” read richer than λ ${v.minLambda} on ${v.implausible.toLocaleString()} samples — the controller was off or still heating, not the engine running that rich. Those samples, and ${v.settleSec} s after each stretch (${v.settling.toLocaleString()} more), were left out of the wideband and VE analysis.`);
   }
@@ -1486,7 +1771,7 @@ export function analyze(text, opts = {}) {
   const yRole = ch.map !== undefined ? "map" : "load";
   const timeline = buildEvents(full, parsed, ch, channelUnits, { silence, spark, wideband, scales, opts: ctx });
   const math = opts.formulas ? mathChannels(parsed, ch, channelUnits, opts.formulas,
-    { scales, stoichs: resolveStoichs(parsed, ch, opts) }) : null;
+    { scales, stoichs: resolveStoichs(parsed, ch, opts), widebandDelayMs: ctx.widebandDelayMs, setup: wideband.setupWarnings || setup }) : null;
   return {
     headers: parsed.headers,
     timeline,
@@ -1856,6 +2141,11 @@ export function compareAnalyses(a, b, { fileA = "", fileB = "" } = {}) {
              leanA: x?.lean ?? null, leanB: y?.lean ?? null,
              delta: x?.errorPct != null && y?.errorPct != null ? round(y.errorPct - x.errorPct, 1) : null };
   });
+  for (const [label, r] of [["A", a], ["B", b]]) {
+    for (const s of r.wideband?.setupWarnings || []) warnings.push(`Log ${label}: ${s.text}`);
+    if (r.wideband?.scale?.assumedLambda || r.wideband?.commandedScale?.assumedLambda)
+      warnings.push(`Log ${label}: a mixture channel states no unit and was read as λ. If it is EQ, lean and rich are SWAPPED in that log's figures, and the change between the logs means nothing.`);
+  }
   if (!a.wideband?.present || !b.wideband?.present) warnings.push("Only one of the logs has a wideband, so enrichment cannot be compared.");
 
   const knock = s => ({ samples: s?.krSamples ?? null, events: s?.eventCount ?? null, worst: s?.worst?.kr ?? null, present: !!s?.hasKnockChannel });
@@ -1929,14 +2219,14 @@ export function mixtureLint(expression) {
   return out;
 }
 
-export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null, stoichs = null } = {}) {
+export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null, stoichs = null, widebandDelayMs = 0, setup = [] } = {}) {
   const computed = [], skipped = [];
   const ids = parsed.parameterIds || [];
   const sample = i => parsed.rows.map(r => num(r, i)).filter(v => v !== null).slice(0, 400);
   const trimCols = new Set([].concat(ch.ltft ?? [], ch.stft ?? []));
   // the analysis's own view of when the wideband can be believed, built once
   let wbReader = ch.widebandAfr !== undefined && scales?.wb?.scale
-    ? makeWidebandReader(parsed, ch, scales.wb.scale, stoichs?.wb?.value) : null;
+    ? makeWidebandReader(parsed, ch, scales.wb.scale, stoichs?.wb?.value, { widebandDelayMs }) : null;
   // a reader that can convert nothing (AFR with no stoich) would drop every row
   if (wbReader && !parsed.rows.some(r => wbReader.read(r) !== null)) wbReader = null;
   const loop = makeLoopReader(parsed, ch);
@@ -2030,6 +2320,9 @@ export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null
       }
     }
 
+    // a column whose scale the log contradicts is no better inside a formula
+    for (const s of setup) if (Object.values(inputs).some(cols => cols.includes(ch[s.role]))) { caveats.push(s.text); directionWarn = true; }
+
     // ---- rows the wideband cannot speak for ----
     const usesWb = Object.values(inputs).some(cols => cols.includes(ch.widebandAfr));
     const usesTrim = Object.values(inputs).some(cols => cols.some(i => trimCols.has(i)));
@@ -2042,7 +2335,10 @@ export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null
       const t = num(row, ti), now = loop?.(row);
       if (now) { held = now; heldT = t; }
       const s = now || (held && t !== null && heldT !== null && t - heldT <= 1 ? held : null);
-      if (num(row, ch.widebandAfr) === null) return false;
+      // judge the reading this row will actually use — with a delay applied it
+      // comes from a later row, and that is the one that may be heating
+      const src = wbReader.source(row);
+      if (!src || num(src, ch.widebandAfr) === null) return false;
       const l = wbReader.read(row);
       // controller off or heating reads absurdly RICH: a false rich, not data
       if (l === null) { sensorOff++; return true; }
@@ -2063,7 +2359,8 @@ export function mathChannels(parsed, ch, channelUnits, formulas, { scales = null
       if (excluded(row)) continue;
       const env = {};
       for (const [k, cols] of Object.entries(inputs)) {
-        const vals = cols.map(i => num(row, i)).filter(x => x !== null);
+        // the wideband column is read where its reading for this row landed
+        const vals = cols.map(i => { const r = i === ch.widebandAfr && wbReader ? wbReader.source(row) : row; return r ? num(r, i) : null; }).filter(x => x !== null);
         let v = vals.length === cols.length && vals.length ? vals.reduce((p, q) => p + q, 0) / vals.length : null;
         if (v !== null && convertFor[k]) v = convertFor[k](v);
         env[k] = v;

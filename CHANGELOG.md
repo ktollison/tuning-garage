@@ -10,6 +10,57 @@ the public project.
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-18
+
+Wideband delay compensation, and a check that the mixture setup agrees with
+the data. No new requirements: still Node 26.
+
+### Added
+
+- **Wideband delay compensation** [borrowed: MegaLogViewer's wideband delay].
+  The delay is measured from the log's own steps into enrichment — the
+  command dropping from stoichiometric and staying rich for 2 s, timed to the
+  wideband covering half of its own step — and reported with a ± of half the
+  commanded channel's logging interval. Each row is then paired with the
+  wideband reading that belongs to it, in the wideband, VE and math-channel
+  results. Fewer than 3 clean steps: not measured, not applied, and said so.
+  Set by hand (or 0 for off) in the wideband options. A measured delay over
+  700 ms is reported but not applied, because it may be an engine that really
+  runs lean at every entry; whenever a shift is applied, the lean-sample count
+  without it is shown beside it.
+- **Setup warnings** on the analysis, the saved report, before/after
+  comparisons and any formula using the column: a commanded or wideband channel
+  whose data runs opposite to its λ/EQ label or manual setting; λ values under
+  an AFR label or the reverse; a wideband more than 2 % off in closed loop,
+  with the display stoich that would fit; and commanded AFR with no PCM stoich.
+  They never change a scale, only say the data contradicts it.
+- Commanded scale and PCM stoich in the wideband options. Two existing warnings
+  already told you to set them there, and there was nowhere to do it.
+- `scripts/test/wideband-delay.test.mjs` (13 checks) and
+  `scripts/test/mixture-setup.test.mjs` (28 checks), on synthetic logs where
+  the true mixture is known.
+
+### Changed
+
+- The closed-loop cross-check questions the wideband beyond 2 % instead of 3 %:
+  a 3 % bias is as large as the lean margin it would hide.
+- Re-running the wideband section leaves an auto-detected scale on auto-detect
+  instead of turning it into a manual setting.
+
+### Fixed
+
+- Pairing honours how HP Tuners logs: commanded λ arrives only every ~200 ms
+  and is held between samples, so on the rows it already runs late. The shift
+  applied is measured against the logged command (and rounds down to whole
+  rows), while the delay reported is the sensor's own.
+- A commanded channel labelled λ but logging EQ reported a 10 % lean engine as
+  20.5 % rich with 0 lean samples, and no warning.
+- With commanded AFR and no PCM stoich, nothing was compared with commanded,
+  yet the result was a green check mark and "not needed". It now says the check
+  was not made.
+- Impossible settings (a stoich outside 5–18 AFR, a delay over 2,000 ms) are
+  refused with a warning instead of used.
+
 ## [0.49.0] - 2026-12-18
 
 Math channels can no longer turn lean into rich. No new requirements: still
@@ -587,7 +638,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.49.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.50.0...HEAD
+[0.50.0]: https://github.com/ktollison/tuning-garage/compare/v0.49.0...v0.50.0
 [0.49.0]: https://github.com/ktollison/tuning-garage/compare/v0.48.0...v0.49.0
 [0.48.0]: https://github.com/ktollison/tuning-garage/compare/v0.47.0...v0.48.0
 [0.47.0]: https://github.com/ktollison/tuning-garage/compare/v0.46.0...v0.47.0

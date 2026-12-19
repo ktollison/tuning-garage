@@ -57,10 +57,14 @@ export function logReport(r, meta = {}) {
   const w = r.wideband;
   if (w?.present) {
     out.push(`## Wideband — ${w.channel}`, "",
-      `Scale: ${w.scale.scale} (${w.scale.basis}). Wideband read at ${w.stoichs?.wb?.value} AFR = λ 1.00; PCM stoich ${w.stoichs?.pcm?.value ?? "not needed"}.`, "",
+      `Scale: ${w.scale.scale} (${w.scale.basis}). Wideband read at ${w.stoichs?.wb?.value} AFR = λ 1.00; PCM stoich ${w.stoichs?.pcm?.value ?? (w.pcmStoichMissing ? "NOT ESTABLISHED" : "not needed")}.`, "",
+      ...(w.setupWarnings || []).flatMap(s => [`**⚠ ${s.text}**`, ""]),
+      ...(w.delay?.summary ? [w.delay.summary, ""] : []),
       w.leanWotSamples
         ? `**⚠ ${w.leanWotSamples} of ${w.wotSamples} power-enrichment or WOT samples ran more than ${w.wotDefinition.leanMarginPct}% leaner than commanded, or leaner than λ ${w.wotDefinition.leanLimitLambda}.** Leanest: λ ${w.worstWot.lambda} at ${Math.round(w.worstWot.rpm)} RPM${w.worstWot.commanded ? ` against λ ${w.worstWot.commanded} commanded` : ""}.`
-        : `No enrichment sample ran lean of commanded (${w.wotSamples} checked).`, "",
+        : !w.wotSamples ? "No power-enrichment or wide-open-throttle samples in this log, so nothing was checked there."
+        : w.wotCompared ? `No enrichment sample ran lean of commanded (${w.wotCompared} of ${w.wotSamples} compared).`
+        : `**⚠ NOT checked against commanded:** none of the ${w.wotSamples} enrichment samples had a usable commanded mixture. None was leaner than λ ${w.wotDefinition.leanLimitLambda}, which does not show the engine is on target.`, "",
       table(["RPM", "Samples", "Measured (λ)", "Commanded (λ)", "Error (% lean +)", "Leanest (λ)"],
         (w.wot || []).map(b => [`${b.from}–${b.to}`, b.n, b.avgLambda, b.commandedLambda, signed(b.errorPct, 1), b.leanestLambda])), "");
     if (w.closedLoopCheck) out.push(`Closed-loop check: measured λ ${w.closedLoopCheck.avgMeasuredLambda} against λ ${w.closedLoopCheck.avgCommandedLambda} commanded over ${w.closedLoopCheck.samples} samples (${signed(w.closedLoopCheck.errorPct, 1)} %).`, "");

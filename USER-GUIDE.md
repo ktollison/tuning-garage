@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.49.0**.*
+*Last checked against **v0.50.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -287,6 +287,27 @@ everything above it:
   stoich, which the app derives from the log. If your wideband is set to display
   another fuel, change "Wideband displays AFR at" — not the fuel setting, which
   only changes how AFR is shown.
+- **Wideband delay.** The exhaust takes time to reach the sensor, so a
+  wideband reports the mixture of a moment ago — compared row for row, every
+  step into enrichment would read lean until it caught up. The app measures
+  the delay from the log's own steps into enrichment (at least 3, each held
+  rich for 2 s) and pairs each row with the reading that belongs to it, in the
+  wideband, VE and math-channel results alike. The line at the top of the
+  section says what was measured, its ± (half the commanded channel's logging
+  interval — HP Tuners logs commanded λ only about every 200 ms), and the
+  shift applied. Leave "Wideband delay" blank to measure it, type a number of
+  milliseconds to set it, or 0 to turn it off. A lean reading that lasts
+  seconds is not a delay: it survives any delay you set.
+  A measured delay over 700 ms is shown but not applied, since it may be real
+  lean at every entry. When a shift is applied, the line gives the lean-sample
+  count with and without it.
+- **Setup warnings** appear at the top of the section when the log contradicts
+  the setup: a channel that runs the opposite way to its λ or EQ label (lean
+  and rich would be swapped), λ values under an AFR label, a wideband more than
+  2 % off in closed loop, or commanded AFR with no PCM stoich to convert it.
+  Nothing is changed for you: correct the scale, the wideband's display stoich
+  or the PCM stoich in the options and re-run. If the wideband goes leaner
+  while rich is commanded, treat the engine as lean until you know which it is.
 - **The closed-loop cross-check** catches the nasty case where trims look happy
   but the wideband disagrees, which means the O2s or the commanded table are
   suspect and the corrections above shouldn't be trusted yet.
