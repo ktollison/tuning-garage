@@ -46,7 +46,8 @@ folder. A bad value is a `400`, a missing file a `404`.
 | `GET` `/api/xdf-table` | One table's values read through a definition (`xdf`, `bin`, `id`) |
 | `GET` `/api/logsummary` | Per-channel min, average and maximum of a CSV (`path`) |
 | `GET` `/api/loganalysis` | The full log analysis: safety checks, trims, wideband, knock, wide-open pulls, VE, airflow, event timeline, math channels (`path`, plus filter options) |
-| `GET` `/api/logcompare` | Before/after comparison of two logs (`a`, `b`), with any safety check that fired on either |
+| `GET` `/api/logcompare` | Before/after comparison of two logs (`a`, `b`), with any safety check that fired on either. Scale, stoich, delay and channel settings apply only to the log named by `own` (`a` or `b`) |
+| `GET` `/api/loggraph` | Channels against time for the log graph (`path`; optional `channels`, a comma-separated list of column numbers; optional `with`, a second log, whose matching channels come back in the first log's units) |
 | `GET` `/api/report` | A Markdown report and its file name; `kind` is `log`, `logcompare`, `vehicle`, `bincompare` or `session` |
 | `GET` `/api/scanner-file` | One VCM Scanner file, decoded against the channel dictionary (`path`) |
 | `GET` `/api/usermath-export` | A User Math entry as a VCM Scanner Math Lab file (`id`) |

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const t = (c, m) => { console.log((c ? "✓ " : "✗ ") + m); if (!c) process.exitCode = 1; };
 const PUB = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app", "public");
 // the page, plus the shared renderer it loads (escaping lives there)
-const html = ["index.html", "markdown.js", "print.html"].map(f => fs.readFileSync(path.join(PUB, f), "utf8")).join("\n");
+const html = ["index.html", "markdown.js", "loggraph.js", "print.html"].map(f => fs.readFileSync(path.join(PUB, f), "utf8")).join("\n");
 
 console.log("— no handler uses the pattern that broke —");
 {

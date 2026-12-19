@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.52.0**.*
+*Last checked against **v0.53.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -366,12 +366,25 @@ is a cell you can go and look at.
   those trims describe the MAF table anyway. Log a WOT pull, or a session with
   the MAF disabled, to get numbers here.
 
-Three more tools sit on the same page:
+Four more tools sit on the same page:
 
 - **Event timeline.** A strip across the log with one lane per kind of event:
   knock, lean of commanded, wide-open pulls, wideband off, PCM not reporting,
   warm-up, decel fuel cut and session restarts. Click a marker to see every
-  channel's value at that moment.
+  channel's value at that moment, or *Show on the graph* to go there.
+- **Log graph.** Up to 6 channels against time, one strip each. Drag to scroll,
+  zoom with the buttons, and point at the graph to read every channel at that
+  moment. *Lay another log over it* draws a second log in orange: if both hold a
+  wide-open pull the first two are lined up for you, and otherwise the logs start
+  together. Slide it, or type the seconds, to line up anything else. A channel is
+  only laid over its match in the same unit. Where one log is in λ and the other
+  in EQ it is converted, and where a log does not say which it uses it is not
+  drawn, because lean would look rich. Each strip fits its scale to what is on
+  screen, so read the numbers before calling a wiggle big. A line breaks where the
+  channel stopped reporting for 3 of its usual intervals, or 1 s if that is longer.
+
+  ![Log graph of a pull that goes lean and knocks](guide/images/log-graph.png)
+
 - **Math channels.** Your User Math formulas, evaluated on this log. VCM Scanner
   references like `[50030.92]` resolve through the parameter IDs HP Tuners
   writes into its CSV; names like `RPM` or `LTFT` resolve to the channels the
@@ -387,7 +400,9 @@ Three more tools sit on the same page:
 
 Scales, stoich, wideband delay and the lean limits belong to the log you set
 them on. Opening another log puts them back to automatic, so a setting that was
-right for one log cannot swap lean and rich on the next.
+right for one log cannot swap lean and rich on the next. In a comparison, scales,
+stoich and delay stay with the log you set them on, while the lean limits judge
+both logs alike.
 
 **Export** any analysis or comparison: *Save to repo* writes a Markdown report
 into `vehicles/<vehicle>/reports/`, versioned like everything else; *Download

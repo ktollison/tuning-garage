@@ -13,7 +13,8 @@
 //   next  what to do about it
 
 import { SAFETY_CHECKS, SAFETY, PULL, LEAN_DEFAULTS, SETUP_CHECK, WIDEBAND_VALID, WIDEBAND_DELAY, WIDEBAND_DEFAULT_STOICH,
-  PCM_SILENCE, RESTART, ROLE_NAMES, MIN_SAMPLES, SETTING_LIMITS } from "./loganalysis.mjs";
+  PCM_SILENCE, RESTART, HOLD, ROLE_NAMES, MIN_SAMPLES, SETTING_LIMITS } from "./loganalysis.mjs";
+import { GRAPH } from "./loggraph.mjs";
 
 export { SAFETY_CHECKS, ROLE_NAMES };
 
@@ -37,6 +38,19 @@ export const EXPLAIN = {
       "“Decel fuel cut” is normal. The PCM shuts the injectors off when you lift, so the mixture reads very lean.",
     ],
     next: "Look at the few seconds before an event as well as the event.",
+  },
+  graph: {
+    pageOnly: true,        // a picture to move around in; a saved report has no use for it
+    title: "Log graph",
+    line: "Any channel against time, as the logger recorded it. Lay another log over it to see what a change did.",
+    read: [
+      "Each strip fits its scale to what is on screen, so a small wiggle can fill it. Read the numbers at the left before calling it big.",
+      "λ and AFR go up when lean. EQ goes the other way. Each mixture strip says which it is.",
+      `A line breaks where the channel stopped reporting: after ${HOLD.factor} of its usual intervals, or ${HOLD.minSec} s if that is longer.`,
+      "Nothing is filtered out here. Cold running, fuel cut and key-off are all drawn, though the figures below leave them out.",
+      "Two logs line up at one moment only. Away from it, speed and gear may differ, so compare like with like.",
+    ],
+    next: "Click an event above to jump to it, then look at what moved first.",
   },
   quality: {
     title: "Data quality",
@@ -201,6 +215,7 @@ export const termsIn = text => GLOSSARY.filter(g => g.find.test(text));
 const title = id => `**${SAFETY_CHECKS.find(c => c.id === id).title}**`;
 export const DOC_FACTS = [
   { near: "**Wide-open pulls.** A pull is", says: [`${PULL.minTps} %`, `${PULL.minSec} s`, `${PULL.minRise} RPM`] },
+  { near: "**Log graph.**", says: [`${HOLD.factor} of its usual intervals`, `${HOLD.minSec} s`, `${GRAPH.maxChannels} channels`] },
   { near: "**Injector duty cycle** is the share", says: ["÷ 1200", `${PULL.dutyWarnPct} %`] },
   { near: "Lean is judged against **what the PCM commanded**", says: [`${LEAN_DEFAULTS.marginPct}%`, `λ ${LEAN_DEFAULTS.limitLambda.toFixed(1)}`, `${LEAN_DEFAULTS.wotTps}%`] },
   { near: "**Two stoichiometric ratios**", says: [String(WIDEBAND_DEFAULT_STOICH)] },

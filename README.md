@@ -95,7 +95,7 @@ The app applies these names for you when you upload through it.
 | **Garage** | Every vehicle, its baseline status and what is flashed. Add a vehicle here |
 | **Overview** | The selected vehicle: what is in the car vs newest on disk, milestones, profile |
 | **Tunes** | Stock baseline, revisions, bin analysis, bin compare, checklist-gated "mark as flashed" |
-| **Datalogs** | Upload logs; safety checks for a lean engine; trim, wideband, knock, VE and airflow analysis; wide-open pull report with injector duty cycle; event timeline; math channels; before/after compare; share a log with the project |
+| **Datalogs** | Upload logs; safety checks for a lean engine; trim, wideband, knock, VE and airflow analysis; wide-open pull report with injector duty cycle; event timeline; log graph with a second log laid over it; math channels; before/after compare; share a log with the project |
 | **Sessions** | Write and read session notes |
 | **Progression** | The learning tracker |
 | **User Math** | Your formula library, with VCM Scanner Math Lab import and export |
@@ -124,6 +124,7 @@ that does arithmetic lives in `app/modules/`, one concern per file:
 | `units.mjs` | The only place a unit conversion happens |
 | `expr.mjs` | The arithmetic compiler behind XDF scaling and math channels |
 | `loganalysis.mjs` | Datalog parsing and every analysis: safety checks, trims, wideband, knock, wide-open pulls, VE, timeline |
+| `loggraph.mjs` | What the log graph draws, and which channels of two logs may be laid over each other |
 | `report.mjs` | Markdown reports |
 | `explain.mjs` | What each section, safety check and term means, in one place: the page, the reports and the docs check all use it |
 | `scrub.mjs` | Removes VINs and locating channels from a log |

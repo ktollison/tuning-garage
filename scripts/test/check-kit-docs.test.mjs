@@ -138,6 +138,11 @@ fails(edit("USER-GUIDE.md", "Read the fuel trim.", "Read it."), "explained", /ne
 fails(edit("app/public/index.html", 'learn("trims")', 'learn("gone")'), "explained", /shows an explanation "gone"/, "explained: the page asks for an explanation that does not exist");
 fails(edit("app/public/index.html", 'learn("trims")', "0"), "explained", /page never explains "trims"/, "explained: a section the page shows without its explanation");
 fails(edit("app/modules/report.mjs", 'open("trims")', "0"), "explained", /no report explains "trims"/, "explained: a section the reports leave unexplained");
+{
+  const pageOnly = { ...edit("app/modules/report.mjs", 'open("trims")', "0"), ...edit(EX, 'next: "Do this."', 'next: "Do this.", pageOnly: true') };
+  t(run(pageOnly).every(p => p.id !== "explained"), "explained: …unless it says it belongs to the page alone");
+  fails({ ...pageOnly, ...edit("app/public/index.html", 'learn("trims")', "0") }, "explained", /page never explains "trims"/, "explained: …and then the page must have it");
+}
 fails(edit(EX, "const LIMIT = 5;", "const LIMIT = ;"), "explained", /does not load/, "explained: explanations that do not load fail the check, not pass it");
 fails(edit(EX, "const LIMIT = 5;", "const LIMIT = 8;"), "limits", /does not say 8 %, which is what the code uses/, "limits: a limit changed in the code and not in the guide");
 fails(edit("USER-GUIDE.md", "Over 5 % lean", "Over 15 % lean"), "limits", /does not say 5 %/, "limits: 15 % does not pass for 5 %");

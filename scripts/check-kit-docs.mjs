@@ -247,7 +247,7 @@ export const CHECKS = [
       for (const [where, used] of [["app/public/index.html", onPage], ["app/modules/report.mjs", inReport]])
         for (const id of used) if (!sections[id]) fail(`${where} shows an explanation "${id}" that app/modules/explain.mjs does not have`);
       for (const id of Object.keys(sections)) {
-        if (!inReport.has(id)) fail(`no report explains "${id}", though app/modules/explain.mjs has the text`);
+        if (!inReport.has(id) && sections[id].pageOnly !== true) fail(`no report explains "${id}", though app/modules/explain.mjs has the text; mark it pageOnly if it has no place there`);
         if (!onPage.has(id) && sections[id].reportOnly !== true) fail(`the page never explains "${id}" (no learn("${id}")); mark it reportOnly if it has no place there`);
       }
     }) },

@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import crypto from "node:crypto";
 import { analyzeBuffer } from "./modules/index.mjs";
 import { analyze as analyzeLog, FUELS, parseCsv, normalizeTime, compareAnalyses, mixtureLint } from "./modules/loganalysis.mjs";
+import { indexLog, graphData } from "./modules/loggraph.mjs";
 import { logReport, logCompareReport, vehicleReport, binCompareReport } from "./modules/report.mjs";
 import { EXPLAIN, REJECTS, ROLE_NAMES, GLOSSARY } from "./modules/explain.mjs";
 import { scrubText, vinInName } from "./modules/scrub.mjs";
@@ -33,7 +34,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.52.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.53.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -658,6 +659,33 @@ async function writeUserMath(data) {
 // ---------- log analysis options, from a request's query string ----------
 // One reader for the analysis, the compare and the report, so a report always
 // shows exactly what the screen did.
+// Settings that describe one log. A second log laid beside it keeps its own:
+// a scale forced to EQ for one would swap lean and rich in the other.
+const ONE_LOG = ["channels", "widebandScale", "commandedScale", "pcmStoich", "widebandDelayMs"];
+const withoutOwn = opts => Object.fromEntries(Object.entries(opts).filter(([k]) => !ONE_LOG.includes(k)));
+
+// Two logs compared. own=a or own=b names the log those settings were made on;
+// with neither, they are applied to neither. Filters and lean limits go to both,
+// so both are judged alike.
+async function compareLogs(q, pa, pb) {
+  const opts = await logOpts(q), rest = withoutOwn(opts);
+  const read = async (p, k) => analyzeLog(await fsp.readFile(p, "utf8"), q.get("own") === k ? opts : rest);
+  return compareAnalyses(await read(pa, "a"), await read(pb, "b"), { fileA: path.basename(pa), fileB: path.basename(pb) });
+}
+
+// The last few logs read for graphing. Adding a channel or sliding a log must
+// not parse 30 MB again; a changed file or setting is read afresh.
+const GRAPHED = new Map();
+async function graphedLog(p, opts) {
+  const { mtimeMs, size } = await fsp.stat(p);
+  const { formulas, ...settings } = opts;
+  const key = JSON.stringify([p, mtimeMs, size, settings]);
+  const log = GRAPHED.get(key) ?? indexLog(await fsp.readFile(p, "utf8"), settings);
+  GRAPHED.delete(key); GRAPHED.set(key, log);
+  while (GRAPHED.size > 3) GRAPHED.delete(GRAPHED.keys().next().value);
+  return log;
+}
+
 async function logOpts(q) {
   // channel overrides arrive as ch_<role>=<column index>
   const channels = {};
@@ -1319,13 +1347,23 @@ async function handleApi(req, res, url) {
                        ...analyzeLog(await fsp.readFile(p, "utf8"), await logOpts(q)) });
   }
 
+  // ----- log graph: channels against time, one log or two -----
+  if (req.method === "GET" && url.pathname === "/api/loggraph") {
+    const pa = safeJoin(REPO, q.get("path") || ""), pb = q.get("with") ? safeJoin(REPO, q.get("with")) : null;
+    if (![pa, pb].every(p => p === null || (fs.existsSync(p) && p.toLowerCase().endsWith(".csv")))) return send(404, { error: "the log must exist and be a CSV file" });
+    const opts = await logOpts(q);
+    const a = await graphedLog(pa, opts);
+    const b = pb && await graphedLog(pb, withoutOwn(opts));
+    for (const [log, p] of [[a, pa], [b, pb]]) if (log?.error) return send(200, { ok: false, reason: `${path.basename(p)}: ${log.error}` });
+    const want = q.get("channels") ? q.get("channels").split(",").map(Number) : null;
+    return send(200, { ok: true, ...graphData(a, want, b) });
+  }
+
   // ----- before / after: two logs of the same vehicle -----
   if (req.method === "GET" && url.pathname === "/api/logcompare") {
     const pa = safeJoin(REPO, q.get("a") || ""), pb = safeJoin(REPO, q.get("b") || "");
     if (![pa, pb].every(p => fs.existsSync(p) && p.toLowerCase().endsWith(".csv"))) return send(404, { error: "both logs must exist and be CSV files" });
-    const opts = await logOpts(q);
-    const [ra, rb] = [analyzeLog(await fsp.readFile(pa, "utf8"), opts), analyzeLog(await fsp.readFile(pb, "utf8"), opts)];
-    return send(200, { ok: true, ...compareAnalyses(ra, rb, { fileA: path.basename(pa), fileB: path.basename(pb) }) });
+    return send(200, { ok: true, ...(await compareLogs(q, pa, pb)) });
   }
 
   // ----- reports: markdown, saved or printed -----
@@ -1344,9 +1382,7 @@ async function handleApi(req, res, url) {
     if (kind === "logcompare") {
       const pa = safeJoin(REPO, q.get("a") || ""), pb = safeJoin(REPO, q.get("b") || "");
       if (![pa, pb].every(p => fs.existsSync(p))) return send(404, { error: "both logs must exist" });
-      const opts = await logOpts(q);
-      const d = compareAnalyses(analyzeLog(await fsp.readFile(pa, "utf8"), opts), analyzeLog(await fsp.readFile(pb, "utf8"), opts),
-                                { fileA: path.basename(pa), fileB: path.basename(pb) });
+      const d = await compareLogs(q, pa, pb);
       return send(200, { markdown: logCompareReport(d, { ...meta, vehicle: vehicleOf(path.relative(REPO, pa)) }),
                          filename: `${today()}_${d.a.rev || "a"}-vs-${d.b.rev || "b"}_compare.md`, vehicle: vehicleOf(path.relative(REPO, pa)) });
     }

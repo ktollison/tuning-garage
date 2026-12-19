@@ -301,7 +301,10 @@ export function normalizeTime(parsed) {
   return { rows: out, segments, droppedRows: dropped, boundaries };
 }
 
-export function densify(input, { intervalMs = 100, holdFactor = 3, minHoldSec = 1, unknownHoldSec = 5 } = {}) {
+// How long a reading may stand for the present: this many of the channel's own
+// intervals, never under a second. The log graph breaks its lines by the same rule.
+export const HOLD = { factor: 3, minSec: 1, unknownSec: 5 };
+export function densify(input, { intervalMs = 100, holdFactor = HOLD.factor, minHoldSec = HOLD.minSec, unknownHoldSec = HOLD.unknownSec } = {}) {
   const ti = input.timeIdx ?? 0;
   if (!input.rows.length || ti < 0) return input;
   const time = normalizeTime(input);
@@ -2801,7 +2804,7 @@ const NAME_ROLES = {
 // second wideband — so every mixture input is classified, and a formula that
 // would compare two different scales is refused rather than computed.
 const FAMILY_WORDS = { lambda: "λ (below 1.00 = rich)", eq: "EQ (ABOVE 1.00 = rich)", afr: "AFR" };
-const isMixtureHeader = h => {
+export const isMixtureHeader = h => {
   const u = detectUnit(h || "");
   if (u?.known) return /^(λ|afr|eq)$/i.test(u.unit);   // a declared unit settles it: "AEM Oil Pressure [psi]" is not
   return [...PATTERNS.widebandAfr, ...PATTERNS.commandedAfr].some(re => re.test(h || ""))

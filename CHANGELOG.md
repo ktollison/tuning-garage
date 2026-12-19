@@ -10,6 +10,32 @@ the public project.
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-19
+
+A graph of the log itself, with a second log laid over it, and a fix for comparing
+logs after setting a mixture scale by hand.
+
+### Added
+
+- Log graph: any channels of a datalog against time, to scroll, zoom and read at
+  any moment, with a link to it from every event in the timeline. A second log can
+  be laid over the first, lined up by wide-open pull or by sliding it. Channels are
+  matched by name or by what they measure, in one unit; where it is not known
+  whether a mixture is λ or EQ, the two are not drawn over each other.
+- One command prepares a release (`scripts/prepare-release.mjs`, for the
+  maintainer): version, date, compare links and guide stamp together, then every
+  check on the result. A problem in the notes stops it before any file changes.
+
+### Fixed
+
+- **Comparing two logs applied one log's mixture scale to both.** With the
+  wideband set to EQ by hand for one log, the other was read as EQ as well, which
+  swaps lean and rich in it. Scale, stoich, wideband delay and channel settings
+  now stay with the log they were made on, on the page and in saved comparisons.
+  If you set a scale by hand and compared logs, run that comparison again.
+- `make-screenshots.sh` could hang on its first picture. It now uses a browser
+  profile of its own and a time limit.
+
 ## [0.52.0] - 2026-12-19
 
 Safety checks: every way the app knows that an engine can be lean, or can look
@@ -729,7 +755,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.52.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.53.0...HEAD
+[0.53.0]: https://github.com/ktollison/tuning-garage/compare/v0.52.0...v0.53.0
 [0.52.0]: https://github.com/ktollison/tuning-garage/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/ktollison/tuning-garage/compare/v0.50.0...v0.51.0
 [0.50.0]: https://github.com/ktollison/tuning-garage/compare/v0.49.0...v0.50.0

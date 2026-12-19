@@ -9,14 +9,14 @@
     color-scheme: light;
     --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e;
     --muted: #898781; --grid: #e1e0d9; --border: rgba(11,11,11,0.10);
-    --accent: #2a78d6; --accent-soft: #cde2fb; --good: #006300; --warn: #b45309;
+    --accent: #2a78d6; --other: #eb6834; --accent-soft: #cde2fb; --good: #006300; --warn: #b45309;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
       --page: #0d0d0d; --surface: #1a1a19; --ink: #ffffff; --ink-2: #c3c2b7;
       --muted: #898781; --grid: #2c2c2a; --border: rgba(255,255,255,0.10);
-      --accent: #3987e5; --accent-soft: #184f95; --good: #0ca30c; --warn: #fab219;
+      --accent: #3987e5; --other: #d95926; --accent-soft: #184f95; --good: #0ca30c; --warn: #fab219;
     }
   }
   * { margin: 0; box-sizing: border-box; }
@@ -116,6 +116,17 @@
   .exportrow { margin: 4px 0 8px; align-items: center; flex-wrap: wrap; }
   .evmark { cursor: pointer; }
   .evmark:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* log graph: blue is always the log being analysed, orange the one laid over it */
+  .chart polyline { fill: none; stroke-width: 1.6; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .chart polyline.ga { stroke: var(--accent); } .chart polyline.gb { stroke: var(--other); stroke-width: 3.4; }   /* wider, so it still shows where the two agree */
+  .chart circle.ga, .gkey.ga { fill: var(--accent); background: var(--accent); } .chart circle.gb, .gkey.gb { fill: var(--other); background: var(--other); }
+  .gkey { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin: 0 5px 0 8px; }
+  .ggrid { stroke: var(--grid); } .gnew { stroke: var(--muted); stroke-dasharray: 3 3; } .gcur { stroke: var(--ink-2); pointer-events: none; }
+  .ghead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; } .ghead .note { margin: 0; }
+  .gval { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .gstrip { border-top: 1px solid var(--grid); padding-top: 5px; } .gstrip svg, #gAxis { display: block; }
+  #gStrips { cursor: crosshair; touch-action: pan-y; user-select: none; } #gPos, #gSlide { padding: 0; border: 0; }
+  .gbar { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin: 4px 0 8px; } .gbar .note { margin: 0; }
   #modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 50; padding: 20px; }
   .modal-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; max-width: 720px; width: 100%; max-height: 90vh; overflow: auto; }
 </style>
@@ -132,6 +143,7 @@
 <div class="flash" id="flash"></div>
 
 <script src="markdown.js"></script>
+<script src="loggraph.js"></script>
 <script>
 const $ = (s, el=document) => el.querySelector(s);
 const fmtSize = n => n > 1048576 ? (n/1048576).toFixed(1) + " MB" : n > 1024 ? (n/1024).toFixed(0) + " KB" : n + " B";
@@ -1306,7 +1318,8 @@ async function logCompare(current, other) {
   const el = $("#logcompare");
   el.innerHTML = `<div class="note">Comparing…</div>`;
   const [a, b] = revNum(other) <= revNum(current) ? [other, current] : [current, other];
-  const filters = Object.fromEntries(Object.entries(LOG_FILTERS).filter(([k, v]) => k !== "path" && v !== "" && v != null));
+  // scale, stoich and delay settings were made on the log being read, and go with it alone
+  const filters = { ...Object.fromEntries(Object.entries(LOG_FILTERS).filter(([k, v]) => k !== "path" && v !== "" && v != null)), own: a === current ? "a" : "b" };
   let d;
   try { d = await api(`/api/logcompare?${new URLSearchParams({ a, b, ...filters })}`); }
   catch (e) { el.innerHTML = `<div class="note" style="color:var(--warn)">${esc(e.message)}</div>`; return; }
@@ -1367,9 +1380,17 @@ function showEvent(k) {
   if (!e) return;
   $("#eventdetail").innerHTML = `<div class="card" style="margin:8px 0">
     <b>${esc(e.label)}</b> at <b>${e.t} s</b>${e.tEnd != null ? ` until ${e.tEnd} s` : ""} — ${esc(e.detail)}
+    <button class="ghost" onclick="showOnGraph(${Number(e.t)})">Show on the graph</button>
     <table style="margin-top:6px"><tr><th>Channel (unit)</th><th>Value at ${e.t} s</th></tr>
       ${e.snapshot.map(c => `<tr><td>${esc(c.channel)}</td><td class="num">${esc(c.value)}</td></tr>`).join("")}</table>
   </div>`;
+}
+
+async function showOnGraph(t) {
+  if (G?.rel !== LOG_FILTERS.path || !$("#gStrips")) await graphOpen(LOG_FILTERS.path);
+  if (!G) return;
+  if (G.meta.eventTimes) graphAt(t);
+  else flash("This log's clock restarts, so its events cannot be placed on the graph.");
 }
 
 // ---------- math channels ----------
@@ -1514,6 +1535,9 @@ async function logAnalysis(rel, filters) {
     <div id="logcompare"></div>
     ${safetyHtml(r.safety)}
     ${timelineHtml(r.timeline)}
+    <h3 style="margin-top:16px">Log graph</h3>
+    ${learn("graph")}
+    <div id="loggraph"><button class="btn" onclick="graphOpen(${jsq(rel)})">Show the graph</button></div>
 
     <h3 style="margin-top:16px">Data quality <span class="note">(${r.keptCount.toLocaleString()} of ${r.rowCount.toLocaleString()} rows usable for trims)</span></h3>
     ${learn("quality")}
@@ -2076,7 +2100,7 @@ async function runDeepLink() {
   const wait = ms => new Promise(r => setTimeout(r, ms));
   try {
     if (q.get("vehicle")) { VEHICLE = q.get("vehicle"); TIMELINE = null; render(); }
-    if (q.get("analyze")) { TAB = "datalogs"; render(); await logAnalysis(q.get("analyze")); }
+    if (q.get("analyze")) { TAB = "datalogs"; render(); await logAnalysis(q.get("analyze")); if (q.has("graph")) await graphOpen(q.get("analyze"), q.get("graph")); }
     if (q.get("bin")) { TAB = "tunes"; render(); await analyzeBin(q.get("bin")); }
     if (q.get("compare")) {
       const [a, b] = q.get("compare").split("|");
@@ -2087,6 +2111,8 @@ async function runDeepLink() {
     }
     if (q.get("flash")) { TAB = "tunes"; render(); await startFlash(q.get("flash"), q.get("flashFile") || undefined); }
     if (q.get("doc")) { TAB = "library"; render(); await wait(30); await viewDoc(q.get("doc")); }
+    // for the guide's pictures: headless capture comes out blank once scrolled
+    if (q.has("graphonly") && G) { $("#main").replaceChildren($("#loggraph")); $("#loggraph").className = "card"; $("header").remove(); $("#nav").remove(); G.cursor = Number(q.get("graphonly")) || null; graphDraw(true); }
   } catch (e) { console.warn("deep link failed:", e.message); }
 }
 load().then(runDeepLink).catch(e => { $("#main").innerHTML = `<div class="card">Failed to load: ${esc(e.message)}</div>`; });

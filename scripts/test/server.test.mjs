@@ -193,6 +193,32 @@ try {
     t(cmp.status === 200 && /v001 against v002/.test(cmp.body.markdown), "compare report");
     const lc = await (await fetch(`${base}/api/logcompare?a=vehicles/test-car/datalogs/2026-01-03_v001_cruise.csv&b=vehicles/test-car/datalogs/2026-01-06_v002_cruise.csv`)).json();
     t(lc.ok && lc.a.rev === "v001" && lc.b.rev === "v002", "log compare endpoint");
+    const [va, vb] = ["2026-01-03_v001_cruise", "2026-01-06_v002_cruise"].map(f => `vehicles/test-car/datalogs/${f}.csv`);
+    const graph = async q => { const r = await fetch(`${base}/api/loggraph?${new URLSearchParams(q)}`); return { status: r.status, body: await r.json() }; };
+    const lg = (await graph({ path: va, with: vb, channels: "1,2" })).body;
+    t(lg.ok && lg.series.length === 2 && lg.series[0].a.v.join() === "800,850,900" && lg.series[0].b.v.join() === "800,850,900" && lg.endSec === 2.5, "log graph endpoint: two logs, the corrupt time stamp left out");
+    t((await graph({ path: va })).body.other === null, "log graph: one log alone");
+    const forced = (await graph({ path: va, with: vb, channels: "2", widebandScale: "eq" })).body;
+    t(forced.channels.find(c => c.i === 2).unit === "EQ" && forced.series[0].b === null && /stoich/.test(forced.series[0].why), "log graph: a scale set for one log is not carried into the other");
+    {
+      // the same lean pull logged twice, with no unit on the wideband
+      const H = "Time [s],Engine RPM [RPM],Throttle Position [%],Engine Coolant Temp [°F],Commanded Lambda [λ],Wideband";
+      const pull = [H, ...Array.from({ length: 300 }, (_, i) => { const w = i >= 100 && i < 150; return [i / 10, w ? 2500 + (i - 100) * 60 : 1800, w ? 100 : 15, 190, w ? 0.85 : 1, (w ? 0.92 : 1) + (i % 2) * 0.004].join(","); })].join("\n");
+      const [fa, fb] = ["2026-01-08_v001_pull", "2026-01-09_v002_pull"].map(f => `vehicles/test-car/datalogs/${f}.csv`);
+      put(fa, pull); put(fb, pull);
+      const cmpOf = async q => (await fetch(`${base}/api/logcompare?${new URLSearchParams({ a: fa, b: fb, ...q })}`)).json();
+      const errs = d => [d.wot[0].errorA, d.wot[0].errorB];
+      const [autoA, autoB] = errs(await cmpOf({})), own = errs(await cmpOf({ widebandScale: "eq", own: "b" })), ownA = errs(await cmpOf({ widebandScale: "eq", own: "a" }));
+      t(autoA > 0 && autoA === autoB, `the same pull twice compares as equal (${autoA} % and ${autoB} %)`);
+      t(own[0] === autoA && own[1] !== autoB, "a scale set for the after log leaves the before log's figures alone");
+      t(ownA[1] === autoB && ownA[0] !== autoA, "and the other way round");
+      t(errs(await cmpOf({ widebandScale: "eq" })).join() === [autoA, autoB].join(), "a scale with no log named is applied to neither");
+      const md = async q => (await get({ kind: "logcompare", a: fa, b: fb, ...q })).body.markdown;
+      t((await md({ widebandScale: "eq", own: "b" })).includes(`${autoA}`) && await md({ widebandScale: "eq" }) === await md({}), "the saved comparison follows the same rule");
+      const strict = await cmpOf({ wotLeanMarginPct: "20", own: "b" });
+      t(strict.leanSamples.a === strict.leanSamples.b, "the lean limits judge both logs alike, so the counts compare");
+    }
+    t((await graph({ path: "README.md" })).status === 404 && (await graph({ path: va, with: "nope.csv" })).status === 404 && (await graph({ path: "../../etc/hosts.csv" })).status === 400, "log graph: not a log, missing, or outside the repo is refused");
 
     const save = await post("/api/report/save", { vehicle: "test-car", filename: log.body.filename, markdown: log.body.markdown });
     const saved = (await save.json()).saved.replaceAll("\\", "/"); // the server answers with the OS's separators
