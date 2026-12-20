@@ -66,7 +66,7 @@ But several have features worth borrowing (tagged **→ borrow**).
   cursor that reads out every channel at one instant, and "cell tracing" that
   overlays a log on a calibration table with per-cell hit counts.
   → **borrowed:** the event timeline with a per-event readout, and before/after
-  log comparison by revision. Cell tracing needs an XDF for the OS — backlog.
+  log comparison by revision. Cell tracing is built for the MAF table; VE and spark are backlog.
 - **HP Tuners**: comparison logs, printable histograms, the editor's compare
   view (main / compare / difference), and VCM Telemetry for controlled sharing
   of logs without passing files around.

@@ -45,7 +45,7 @@ folder. A bad value is a `400`, a missing file a `404`.
 | `GET` `/api/xdf` | Tables and constants in a definition (`path`) |
 | `GET` `/api/xdf-table` | One table's values read through a definition (`xdf`, `bin`, `id`) |
 | `GET` `/api/logsummary` | Per-channel min, average and maximum of a CSV (`path`) |
-| `GET` `/api/loganalysis` | The full log analysis: safety checks, trims, wideband, knock, wide-open pulls, VE, airflow, event timeline, math channels (`path`, plus filter options) |
+| `GET` `/api/loganalysis` | The full log analysis: safety checks, trims (also on the car's MAF table, in g/s), wideband, knock, wide-open pulls, VE, airflow, event timeline, math channels (`path`, plus filter options) |
 | `GET` `/api/logcompare` | Before/after comparison of two logs (`a`, `b`), with any safety check that fired on either. Scale, stoich, delay and channel settings apply only to the log named by `own` (`a` or `b`) |
 | `GET` `/api/loggraph` | Channels against time for the log graph (`path`; optional `channels`, a comma-separated list of column numbers; optional `with`, a second log, whose matching channels come back in the first log's units) |
 | `GET` `/api/knockmap` | Knock retard from every log of one tune on one RPM × kPa map, with how long each cell was tested and which logs were left out (`vehicle`, `rev`) |

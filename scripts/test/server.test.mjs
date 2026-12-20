@@ -240,6 +240,33 @@ try {
     t((await an(tp)).error, "a missing file is an error, not a match");
   }
 
+  console.log("— a log on the MAF table —");
+  {
+    const car = "vehicles/test-car/", full = p => path.join(REPO, p), defs = full("definitions/12212156");
+    const hz = Array.from({ length: 85 }, (_, i) => 1500 + 125 * i), raw = hz.map(h => Math.round(192 * (h / 1500) ** 2.7));
+    const mk = k => { const b = Buffer.alloc(512 * 1024); b[0x503] = 1; b.writeUInt32BE(12212156, 0x504);
+      for (let s = 0; s < 7; s++) { const a = 0x8000 + s * 0x2000; b.writeUInt32BE(a, 0x514 + s * 8); b.writeUInt32BE(a + 0x1fff, 0x518 + s * 8); }
+      raw.forEach((v, i) => b.writeUInt16BE(Math.round(v * k), 0x8100 + i * 2)); return b; };
+    const log = "Time (s),Engine Speed (RPM),MAF Frequency (Hz),STFT (%),ECT (F),TPS (%),Mass Airflow (g/s)\n"
+      + Array.from({ length: 40 }, (_, i) => [i / 10, 2000, 3500, 5, 195, 20, (raw[16] * 1.1 / 128).toFixed(3)].join(",")).join("\n");
+    const L = car + "datalogs/2026-02-01_v008_maf.csv", stock = car + "tunes/stock/stock_2026-01-01_full-read.bin", own = car + "tunes/v008_2026-01-09_maf.bin";
+    const get = async () => (await (await fetch(`${base}/api/loganalysis?path=${encodeURIComponent(L)}`)).json()).mafTable;
+    fs.mkdirSync(full(car + "tunes/stock"), { recursive: true });
+    fs.writeFileSync(full(L), log);
+    t(/needs a full \.bin read of v008 or of stock/.test((await get()).reason), "with no .bin the page says what it needs");
+    fs.writeFileSync(full(stock), mk(1));
+    t(/needs an XDF for OS 12212156/.test((await get()).reason), "and with no XDF, which one");
+    fs.mkdirSync(defs, { recursive: true });
+    fs.writeFileSync(path.join(defs, "t.xdf"), `<XDFFORMAT version="1.60"><XDFHEADER><BASEOFFSET offset="0" subtract="0" /></XDFHEADER><XDFTABLE uniqueid="0x1"><title>MAF Calibration</title><XDFAXIS id="y"><indexcount>85</indexcount>${hz.map((h, i) => `<LABEL index="${i}" value="${h}" />`).join("")}</XDFAXIS><XDFAXIS id="z"><EMBEDDEDDATA mmedaddress="0x8100" mmedelementsizebits="16" mmedrowcount="85" mmedcolcount="1" /><decimalpl>3</decimalpl><MATH equation="X/128"><VAR id="X" /></MATH></XDFAXIS></XDFTABLE></XDFFORMAT>`);
+    const want = raw[16] * 1.1 / 128 * 1.05, a = await get(), c = a.cells[0];
+    t(a.kind === "stock" && c.status === "estimate" && Math.abs(c.suggested / want - 1) < 0.005, `traced on stock, from the airflow the PCM logged (${c.suggested} g/s)`);
+    fs.writeFileSync(full(own), mk(1.1));
+    const b = await get(), d = b.cells[0];
+    t(b.kind === "rev" && b.file === path.basename(own) && d.status === "ok" && Math.abs(d.suggested / want - 1) < 0.005, "the tune's own .bin is used when there is one, and gives the same value");
+    for (const p of [L, stock, own]) fs.rmSync(full(p));
+    fs.rmSync(defs, { recursive: true });
+  }
+
   console.log("— reports —");
   {
     const get = async q => { const r = await fetch(`${base}/api/report?${new URLSearchParams(q)}`); return { status: r.status, body: await r.json() }; };

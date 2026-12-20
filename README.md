@@ -127,6 +127,7 @@ that does arithmetic lives in `app/modules/`, one concern per file:
 | `logimport.mjs` | The date, tune and name proposed for each log in an upload, and what is too uncertain to propose |
 | `fuelmap.mjs` | Trims and wideband error from every log of one tune on two maps, and where the logs disagree |
 | `stockmatch.mjs` | Which segments of a revision still match the archived stock read, and the regions of a bin compare |
+| `maftable.mjs` | A log's trims on the cells of the car's own MAF table, checked against the airflow the PCM logged, with new values in g/s |
 | `knockmap.mjs` | Knock from every log of one tune on one map, and how much of it was really tested |
 | `loggraph.mjs` | What the log graph draws, and which channels of two logs may be laid over each other |
 | `report.mjs` | Markdown reports |

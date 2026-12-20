@@ -59,6 +59,12 @@ await fsp.writeFile(path.join(V, "vehicle.md"), `# 2002 Chevrolet Camaro SS
 See \`tunes/CHANGELOG.md\` for the full revision log.
 `);
 
+// a made-up MAF curve on the real table's 85 breakpoints, 1500–12000 Hz
+const mafHz = Array.from({ length: 85 }, (_, i) => 1500 + 125 * i);
+const mafCurve = mafHz.map(h => Math.round(1.5 * (h / 1500) ** 2.7 * 128));
+const inBand = h => h >= 3000 && h <= 4500;
+const airflow = (h, scale) => { const i = Math.floor((h - 1500) / 125), v = k => mafCurve[k] / 128 * (inBand(mafHz[k]) ? scale : 1); return v(i) + (v(i + 1) - v(i)) * (h - mafHz[i]) / 125; };
+
 // 3. a format-valid P01 bin, plus a revision differing inside EngineCal
 function buildBin(engineCalTweak = null) {
   const buf = Buffer.alloc(512 * 1024);
@@ -82,7 +88,7 @@ function buildBin(engineCalTweak = null) {
   }
   // a MAF-airflow-looking table inside EngineCal, so the XDF has something real
   const MAF = 0x30200;
-  [820, 905, 1010, 1140, 1265, 1390, 1520, 1660].forEach((v, i) => w16(v, MAF + i * 2));
+  mafCurve.forEach((v, i) => w16(v, MAF + i * 2));
   if (engineCalTweak) engineCalTweak({ w16, r16, MAF });
 
   for (const sg of segs) {                                       // segment checksums
@@ -99,9 +105,9 @@ function buildBin(engineCalTweak = null) {
 
 await fsp.writeFile(path.join(V, "tunes/stock/stock_2026-03-04_full-read.bin"), buildBin());
 await fsp.writeFile(path.join(V, "tunes/stock/stock_2026-03-04_hpt-base.hpt"), Buffer.alloc(240 * 1024, 7));
-// v001: raise three mid-range MAF cells ~6%, the correction the logs justify
+// v001: raise the 3000–4500 Hz MAF cells ~6%, the correction the logs justify
 await fsp.writeFile(path.join(V, "tunes/v001_2026-03-09_maf-cal-pass1.bin"),
-  buildBin(({ w16, r16, MAF }) => { for (const i of [3, 4, 5]) w16(Math.round(r16(MAF + i * 2) * 1.06), MAF + i * 2); }));
+  buildBin(({ w16, r16, MAF }) => { for (const i of mafHz.keys()) if (inBand(mafHz[i])) w16(Math.round(r16(MAF + i * 2) * 1.06), MAF + i * 2); }));
 
 await fsp.writeFile(path.join(V, "tunes/CHANGELOG.md"), `# Tune Changelog — 2002 Camaro SS
 
@@ -131,27 +137,31 @@ await fsp.writeFile(path.join(defs, `LS1_${OS_ID}_demo.xdf`), `<?xml version="1.
     <title>MAF Airflow vs Frequency</title>
     <description>Airflow in grams per second at each MAF frequency breakpoint</description>
     <CATEGORYMEM index="0" category="1" />
+    <XDFAXIS id="y">
+      <indexcount>85</indexcount><units>Hz</units>
+      ${mafHz.map((h, i) => `<LABEL index="${i}" value="${h}" />`).join("")}
+    </XDFAXIS>
     <XDFAXIS id="z">
-      <EMBEDDEDDATA mmedaddress="0x30200" mmedelementsizebits="16" mmedrowcount="1" mmedcolcount="8" />
+      <EMBEDDEDDATA mmedaddress="0x30200" mmedelementsizebits="16" mmedrowcount="85" mmedcolcount="1" />
       <units>g/s</units><decimalpl>2</decimalpl>
-      <MATH equation="X*0.05"><VAR id="X" /></MATH>
+      <MATH equation="X/128"><VAR id="X" /></MATH>
     </XDFAXIS>
   </XDFTABLE>
 </XDFFORMAT>
 `);
 
 // 5. logs built to contain exactly what the guide needs to explain
-const H = "Time (s),Engine Speed (RPM),MAP (kPa),MAF Frequency (Hz),LTFT B1 (%),STFT B1 (%),ECT (F),IAT (F),TPS (%),Spark Advance (deg),Knock Retard (deg),AFR (wideband),Commanded AFR,Closed Loop,Power Enrichment,Injector Pulse Width (ms)";
-const rows = (fn) => { const r = [H]; let t = 0; fn((...c) => {
+const H = "Time (s),Engine Speed (RPM),MAP (kPa),MAF Frequency (Hz),LTFT B1 (%),STFT B1 (%),ECT (F),IAT (F),TPS (%),Spark Advance (deg),Knock Retard (deg),AFR (wideband),Commanded AFR,Closed Loop,Power Enrichment,Injector Pulse Width (ms),Mass Airflow (g/s)";
+const rows = (fn, mafScale = 1) => { const r = [H]; let t = 0; fn((...c) => {
   // a working wideband never sits still, and pulse width follows load
   c[10] = +(c[10] + [0, 0.05, -0.04, 0.02, -0.03][r.length % 5]).toFixed(2);
-  r.push([(t += 0.1).toFixed(1), ...c, (c[1] * 0.14).toFixed(1)].join(","));
+  r.push([(t += 0.1).toFixed(1), ...c, (c[1] * 0.14).toFixed(1), airflow(c[2], mafScale).toFixed(2)].join(","));
 }); return r.join("\n"); };
 
 // cruise: a clean +6% lean band at 3000-4500 Hz, correct elsewhere
 await fsp.writeFile(path.join(V, "datalogs/2026-03-06_v000_cruise-ltft.csv"), rows(p => {
   for (let i = 0; i < 70; i++) p(1500, 34, 1800, 1, 0, 197, 92, 12, 30, 0, 14.7, 14.7, 1, 0);
-  for (let i = 0; i < 80; i++) p(2200, 45, 3400, 4, 2, 198, 96, 18, 28, 0, 14.7, 14.7, 1, 0);
+  for (let i = 0; i < 168; i++) p(2200, 45, 3250 + 125 * Math.floor(i / 28), 4, 2, 198, 96, 18, 28, 0, 14.7, 14.7, 1, 0);
   for (let i = 0; i < 60; i++) p(2900, 52, 5200, 1, 0, 198, 99, 24, 27, 0, 14.7, 14.7, 1, 0);
 }));
 
@@ -164,7 +174,7 @@ await fsp.writeFile(path.join(V, "datalogs/2026-03-12_v001_wot-pull.csv"), rows(
   p(5200, 97, 9200, 0, 0, 201, 142, 98, 18, 5.0, 14.9, 12.5, 0, 1);
   p(5300, 97, 9300, 0, 0, 201, 143, 98, 19, 3.5, 15.2, 12.5, 0, 1);
   for (let i = 0; i < 14; i++) p(5600, 97, 9500, 0, 0, 202, 144, 98, 22, 0, 12.6, 12.5, 0, 1);
-}));
+}, 1.06));
 
 // 6. flash log, session, progression — so Timeline and Overview are alive
 await fsp.writeFile(path.join(V, "flash-log.md"), `# Flash log — ${VEHICLE}

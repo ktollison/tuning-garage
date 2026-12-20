@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.57.0**.*
+*Last checked against **v0.58.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -290,6 +290,23 @@ assume λ, with a warning that every figure inverts if that's wrong.
 the PCM is adding fuel, so the MAF table reads low there and that cell should go
 up by that percentage. Bins with too few samples are greyed out and excluded
 from the suggestion.
+
+**On the MAF table (g/s)** puts the same trims on the cells of your own MAF table
+and gives each one a new value in g/s instead of a percentage. It needs a full
+`.bin` read (the log's tune, or stock) and an XDF for that OS in
+`definitions/<OS>/`.
+
+- **The log decides the starting point.** A trim corrects the table the PCM was
+  running, which may not be the one in the file. Where logged airflow is
+  within 1 % of the file, the file's value is used. Where it is not, the PCM's value is
+  worked out from the log and marked ≈, and the page says which range differs.
+- **No new value** without 20 trim samples and 10 steady airflow rows in the cell.
+  Log "Mass Airflow" next to the MAF frequency.
+- **"Do not apply"** marks a cell that would lose fuel near where enrichment ran
+  lean. **"Out of line"** marks a value that would break the steady rise of the
+  table: blend it with its neighbors.
+- **Two logs can disagree.** Check "Fueling by tune" before changing the table
+  from one of them.
 
 Rows where every trim is held at exactly 0 for 0.5 s or more are left out. The PCM
 has stopped correcting there, usually on deceleration, and averaging them in would

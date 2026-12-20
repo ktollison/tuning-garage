@@ -1610,6 +1610,7 @@ async function logAnalysis(rel, filters) {
         <button class="btn" onclick='copyTable(${JSON.stringify(JSON.stringify(bins.filter(b => b.enoughData && !b.leanConflict)))})'>Copy suggestions as TSV</button>
       </div>
     ` : `<div class="empty">No usable MAF-frequency bins. Either the log has no MAF Hz channel, or nothing survived filtering.</div>`}
+    ${mafTableHtml(r.mafTable)}
 
     ${pullsHtml(r.pulls, r.safety)}
 
@@ -2030,6 +2031,38 @@ async function rerunAnalysis(rel) {
     requireClosedLoop: $("#fCl").checked ? "1" : "0",
     excludePe: $("#fPe").checked ? "1" : "0",
   });
+}
+
+// The log on the car's own MAF table, with new values in g/s (app/modules/maftable.mjs).
+function mafTableHtml(m) {
+  if (!m) return "";
+  if (m.reason) return `<div class="note" style="margin-top:8px">No new table values in g/s: ${esc(m.reason)}.</div>`;
+  if (!m.cells.length) return "";
+  const usable = m.cells.filter(c => c.status === "ok" || c.status === "estimate"), sign = v => `${v > 0 ? "+" : ""}${v.toFixed(2)}`;
+  // as many decimals as the definition gives, on every row, so the column lines up
+  const places = Math.max(2, ...m.cells.map(c => (String(c.file).split(".")[1] || "").length)), file = v => v.toFixed(Math.min(places, 3)), val = v => v.toFixed(2);
+  const note = t => ` <span class="note">${t}</span>`;
+  const says = {
+    ok: c => `<b>${val(c.suggested)}</b>`, estimate: c => `<b>≈&nbsp;${val(c.suggested)}</b>`,
+    conflict: c => `<b style="color:#d03b3b">⚠ do not apply (${val(c.suggested)})</b>${note("enrichment ran lean here")}`,
+    few: c => note(`only ${c.n} sample${c.n === 1 ? "" : "s"} — need ${m.minSamples}`), unconfirmed: c => note(`airflow not confirmed (${c.steady} of ${m.minSteady} steady rows)`),
+  };
+  return `<h3 style="margin-top:16px">On the MAF table (g/s)</h3>
+    ${learn("mafTable")}
+    ${m.notes.map(n => `<div class="note"${n.level === "warn" ? ' style="color:var(--warn)"' : ""}>${n.level === "warn" ? "⚠ " : ""}${esc(n.text)}</div>`).join("")}
+    <div style="overflow-x:auto"><table style="margin-top:8px">
+      <tr><th>MAF Hz</th><th>Samples</th><th>${m.kind === "stock" ? "Stock" : "File"} (g/s)</th><th>In the PCM (g/s)</th><th>Total trim (%)</th><th>New value (g/s)</th></tr>
+      ${m.cells.map(c => `<tr${c.status === "few" ? ' class="lowdata"' : ""}><td>${c.hz}</td><td class="num">${c.n}</td><td class="num">${file(c.file)}</td>
+        <td class="num">${c.running === null ? "—" : c.matches ? file(c.running) : `≈&nbsp;${val(c.running)}`}</td><td class="num">${sign(c.trim)}%</td>
+        <td class="num">${says[c.status](c)}${c.outOfLine ? note("⚠ out of line, blend it") : ""}</td></tr>`).join("")}
+    </table></div>
+    ${usable.length ? `<div class="actions"><button class="btn" onclick='copyMafCells(${jsq(JSON.stringify(usable))})'>Copy new values as TSV</button></div>` : ""}
+    <div class="note">Table read from ${esc(m.file)} through ${esc(m.xdf)}. Draft readings: check a few in HP Tuners first.</div>`;
+}
+function copyMafCells(json) {
+  const tsv = ["MAF Hz\tSamples\tIn the PCM (g/s)\tTotal trim (%)\tNew value (g/s)\tNote",
+    ...JSON.parse(json).map(c => `${c.hz}\t${c.n}\t${c.running}\t${c.trim}\t${c.suggested}\t${[c.status === "estimate" ? "PCM value estimated from the log" : "", c.outOfLine ? "out of line, blend" : ""].filter(Boolean).join("; ")}`)].join("\n");
+  navigator.clipboard.writeText(tsv).then(() => flash("New values copied — paste into a spreadsheet or your notes"));
 }
 
 function copyTable(json) {

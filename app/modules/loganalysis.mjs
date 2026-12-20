@@ -11,6 +11,7 @@
 import { detectUnit, convert, requireUnit } from "./units.mjs";
 import { compile } from "./expr.mjs";
 import { knockCoverage } from "./knockmap.mjs";
+import { traceMaf, traceNotes, MAF_TRACE } from "./maftable.mjs";
 
 // ---------- channel detection ----------
 // VCM Scanner column names vary by layout and are user-editable, so match
@@ -2430,6 +2431,7 @@ export function analyze(text, rawOpts = {}) {
     const n = (wideband.leanMafHz || []).filter(hz => hz >= b.from && hz < b.to).length;
     b.leanConflict = b.enoughData && b.suggestedPct <= -SAFETY.conflictPct && n >= SAFETY.conflictRows ? n : 0;
   }
+  const mafTable = opts.mafTable ? traceTable(opts.mafTable, parsed, filtered.kept, ch, channelUnits, wideband.leanMafHz, opts) : null;
   delete wideband.leanMafHz;
   // Any other live wideband (the other bank, a second sensor) is checked for
   // lean too: the sections use one, and a lean second bank went unmentioned.
@@ -2477,6 +2479,7 @@ export function analyze(text, rawOpts = {}) {
     peProxy: filtered.peProxy,
     warnings: filtered.warnings,
     mafBins,
+    mafTable,
     heat: {
       ...heatmap(filtered.kept, ch, "rpm", yRole, 500,
                  yRole === "map" && !loadToKpa(channelUnits, "map") ? 2 : 10, 5,
@@ -2494,6 +2497,19 @@ export function analyze(text, rawOpts = {}) {
     refusedChannels,
     note: "Draft readings for review. Suggestions are computed from filtered log data and must be applied by hand after you agree with them — nothing here writes to a tune.",
   };
+}
+
+// The same trims on the cells of the car's own MAF table (app/modules/maftable.mjs).
+// `t` is { hz, gs, source } from the vehicle's files, or { reason }.
+function traceTable(t, parsed, kept, ch, channelUnits, leanHz, opts) {
+  const { file, kind, rev, xdf } = t.source || {}, about = { file, kind, rev, xdf, title: t.title };
+  if (t.reason) return { ...about, reason: t.reason };
+  if (ch.mafHz === undefined) return { ...about, reason: "this log has no MAF frequency channel" };
+  const flow = requireUnit(channelUnits, "mafGs", "airflow", "g/s", "mass airflow");
+  const r = traceMaf({ table: t, rows: parsed.rows, kept, leanHz, leanSpanHz: opts.binSize || 500, minSamples: opts.minSamples || MIN_SAMPLES, hzAt: row => num(row, ch.mafHz),
+    gsAt: flow.ok ? row => { const v = num(row, ch.mafGs); return v === null ? null : flow.convert(v); } : null,
+    conflictPct: SAFETY.conflictPct, conflictRows: SAFETY.conflictRows });
+  return { ...about, ...r, minSamples: opts.minSamples || MIN_SAMPLES, minSteady: MAF_TRACE.minSteady, notes: r.reason ? [] : traceNotes(r, t.source) };
 }
 
 // ---------- MAF vs speed-density agreement (Gen 3) ----------

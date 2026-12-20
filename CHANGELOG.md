@@ -10,6 +10,20 @@ the public project.
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-20
+
+See fuel trims on your own MAF table, with new values in g/s.
+
+### Added
+
+- **On the MAF table (g/s)**: a log's trims on each cell of the car's MAF table, with
+  the new value in g/s. It needs a `.bin` read and an XDF for its OS.
+- The table is checked against the airflow the PCM logged. Where the PCM was running
+  other values, such as a tune kept only as `.hpt`, the starting point comes from the
+  log and is marked ≈. A log that does not match its own tune's file is a warning.
+- Cells near lean enrichment are marked "do not apply", and values that would break the
+  rise of the table are flagged.
+
 ## [0.57.0] - 2026-12-20
 
 See at a glance which parts of a tune are still stock.
@@ -837,7 +851,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.57.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.58.0...HEAD
+[0.58.0]: https://github.com/ktollison/tuning-garage/compare/v0.57.0...v0.58.0
 [0.57.0]: https://github.com/ktollison/tuning-garage/compare/v0.56.0...v0.57.0
 [0.56.0]: https://github.com/ktollison/tuning-garage/compare/v0.55.0...v0.56.0
 [0.55.0]: https://github.com/ktollison/tuning-garage/compare/v0.54.0...v0.55.0

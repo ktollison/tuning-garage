@@ -16,6 +16,7 @@ import { SAFETY_CHECKS, SAFETY, PULL, KNOCK, LEAN_DEFAULTS, SETUP_CHECK, WIDEBAN
   PCM_SILENCE, RESTART, HOLD, ROLE_NAMES, MIN_SAMPLES, SETTING_LIMITS, TRIM_IDLE } from "./loganalysis.mjs";
 import { GRAPH } from "./loggraph.mjs";
 import { FUELING } from "./fuelmap.mjs";
+import { MAF_TRACE } from "./maftable.mjs";
 
 export { SAFETY_CHECKS, ROLE_NAMES };
 
@@ -72,6 +73,19 @@ export const EXPLAIN = {
       "Plus everywhere points at fuel supply. Plus mainly at low airflow points at an air leak. Plus in one range points at the MAF table.",
     ],
     next: "Change one range by hand, save it as a new revision, then log the same drive again.",
+  },
+  mafTable: {
+    title: "On the MAF table (g/s)",
+    pageOnly: true,
+    line: "The same trims on the cells of your car's own MAF table. New value is what the PCM was using in that cell, changed by its trim.",
+    read: [
+      `“In the PCM” is checked against the airflow the log recorded. Within ${MAF_TRACE.matchPct} % of the file, the file's value is used. Otherwise it is worked out from the log and marked ≈.`,
+      "That check matters: a trim corrects the table that was running. Put on another tune's table, it gives a wrong number that looks exact.",
+      `A cell needs ${MIN_SAMPLES} trim samples and ${MAF_TRACE.minSteady} steady airflow rows before it gets a new value.`,
+      "“Out of line” means the new value would break the steady rise of the table. Blend it with the cells on both sides.",
+      "“Do not apply” means the trim would take fuel out where enrichment already ran lean.",
+    ],
+    next: "Check “Fueling by tune” first: if your logs disagree, do not change the table from one of them. Then enter the cells by hand in a new revision and log again.",
   },
   pulls: {
     title: "Wide-open pulls",
@@ -256,6 +270,8 @@ export const DOC_FACTS = [
   { near: "**Wide-open pulls.** A pull is", says: [`${PULL.minTps} %`, `${PULL.minSec} s`, `${PULL.minRise} RPM`] },
   { near: "**Knock by tune**", says: [`${KNOCK.minSec} s`, `${KNOCK.loadKpa} kPa`] },
   { near: "**Fueling by tune**", says: [`${FUELING.agreePts} points`, `${FUELING.minSec} s`, `${LEAN_DEFAULTS.marginPct} %`] },
+  { near: "**The log decides the starting point.**", says: [`${MAF_TRACE.matchPct} % of the file`] },
+  { near: "**No new value** without", says: [`${MIN_SAMPLES} trim samples`, `${MAF_TRACE.minSteady} steady airflow rows`] },
   { near: "Rows where every trim is held at exactly 0", says: [`${TRIM_IDLE.minSec} s`] },
   { near: "**Log graph.**", says: [`${HOLD.factor} of its usual intervals`, `${HOLD.minSec} s`, `${GRAPH.maxChannels} channels`] },
   { near: "**Injector duty cycle** is the share", says: ["÷ 1200", `${PULL.dutyWarnPct} %`] },

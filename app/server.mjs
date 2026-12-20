@@ -20,6 +20,7 @@ import { planImport, MAX_LOG_BYTES } from "./modules/logimport.mjs";
 import { compareRegions, stockMatch } from "./modules/stockmatch.mjs";
 import { combineKnock } from "./modules/knockmap.mjs";
 import { combineFuel } from "./modules/fuelmap.mjs";
+import { readMafTable } from "./modules/maftable.mjs";
 import { indexLog, graphData } from "./modules/loggraph.mjs";
 import { logReport, logCompareReport, vehicleReport, binCompareReport } from "./modules/report.mjs";
 import { EXPLAIN, REJECTS, ROLE_NAMES, GLOSSARY } from "./modules/explain.mjs";
@@ -38,7 +39,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.57.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.58.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -781,9 +782,7 @@ async function compareBins(pa, pb, xdfQuery) {
   // Table-level diff when a definition is supplied (or auto-found for this OS)
   let xdfPath = xdfQuery;
   if (!xdfPath && anA?.osId && anA.osId === anB?.osId) {
-    const dir = path.join(REPO, "definitions", String(anA.osId));
-    const cand = (await listFiles(dir)).find(f => f.name.toLowerCase().endsWith(".xdf"));
-    if (cand) xdfPath = path.join("definitions", String(anA.osId), cand.name);
+    xdfPath = await definitionFor(anA.osId);
   }
   if (xdfPath) {
     try {
@@ -812,6 +811,34 @@ async function againstStock(p, buf, analysis) {
   }
   const r = stockMatch(buf, analysis, stocks);
   return r.file && path.join(dir, r.file) === p ? null : r;
+}
+
+// the definition filed for an operating system, as a repo path, or null
+async function definitionFor(osId) {
+  const cand = (await listFiles(path.join(REPO, "definitions", String(osId)))).find(f => f.name.toLowerCase().endsWith(".xdf"));
+  return cand ? path.join("definitions", String(osId), cand.name) : null;
+}
+
+// The MAF table to trace a log on: from the .bin of the tune it was recorded
+// on, else from the stock read. The answer always says which file it used.
+async function mafTableFor(p) {
+  const [, id, rev] = webPath(p).match(/^vehicles\/([^/]+)\/datalogs\/(?:.*_(v\d{3})_)?/) || [];
+  if (!id) return null;
+  const dir = path.join(REPO, "vehicles", id, "tunes"), bins = async d => (await listFiles(d)).map(f => f.name).filter(n => /\.bin$/i.test(n)).sort();
+  try {
+    const own = rev && rev !== "v000" ? (await bins(dir)).filter(n => n.startsWith(rev)).at(-1) : null;
+    let pick = null;
+    for (const n of own ? [own] : await bins(path.join(dir, "stock"))) {
+      const buf = await fsp.readFile(path.join(dir, own ? "" : "stock", n)), an = analyzeBuffer(buf);
+      if (!an?.osId) continue;
+      const good = an.checksumSummary === "all checksums OK";
+      if (!pick || (good && !pick.good)) pick = { n, buf, an, good };
+    }
+    if (!pick) return { reason: `it needs a full .bin read of ${rev || "the tune"} or of stock${own ? `, and ${own} could not be read as one` : ""}` };
+    const source = { file: pick.n, kind: own || rev === "v000" ? "rev" : "stock", rev }, xdf = await definitionFor(pick.an.osId);
+    if (!xdf) return { source, reason: `it needs an XDF for OS ${pick.an.osId} in definitions/${pick.an.osId}/` };
+    return { ...readMafTable(pick.buf, parseXdf(await fsp.readFile(path.join(REPO, xdf), "utf8"))), source: { ...source, xdf: path.basename(xdf) } };
+  } catch (e) { return { reason: `the files could not be read: ${e.message}` }; }
 }
 
 // ---------- routes ----------
@@ -1412,7 +1439,7 @@ async function handleApi(req, res, url) {
       return send(200, { ok: false, reason: "analysis needs a CSV — export one from VCM Scanner (Scan → Export)" });
     if (!fs.existsSync(p)) return send(404, { error: "file not found" });
     return send(200, { ok: true, file: path.relative(REPO, p), preferences: await readPrefs(),
-                       ...analyzeLog(await fsp.readFile(p, "utf8"), await logOpts(q)) });
+                       ...analyzeLog(await fsp.readFile(p, "utf8"), { ...(await logOpts(q)), mafTable: await mafTableFor(p) }) });
   }
 
   // ----- log graph: channels against time, one log or two -----
