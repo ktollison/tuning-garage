@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import { analyzeBuffer } from "./modules/index.mjs";
 import { analyze as analyzeLog, FUELS, parseCsv, normalizeTime, compareAnalyses, mixtureLint } from "./modules/loganalysis.mjs";
 import { planImport, MAX_LOG_BYTES } from "./modules/logimport.mjs";
+import { compareRegions, stockMatch } from "./modules/stockmatch.mjs";
 import { combineKnock } from "./modules/knockmap.mjs";
 import { combineFuel } from "./modules/fuelmap.mjs";
 import { indexLog, graphData } from "./modules/loggraph.mjs";
@@ -37,7 +38,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.56.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.57.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -771,8 +772,8 @@ async function compareBins(pa, pb, xdfQuery) {
   totalDiff += Math.abs(bufA.length - bufB.length);
   const out = {
     comparable: true,
-    a: { file: path.relative(REPO, pa), size: bufA.length, osId: anA?.osId, sha256: crypto.createHash("sha256").update(bufA).digest("hex") },
-    b: { file: path.relative(REPO, pb), size: bufB.length, osId: anB?.osId, sha256: crypto.createHash("sha256").update(bufB).digest("hex") },
+    a: { file: webPath(pa), size: bufA.length, osId: anA?.osId, sha256: crypto.createHash("sha256").update(bufA).digest("hex") },
+    b: { file: webPath(pb), size: bufB.length, osId: anB?.osId, sha256: crypto.createHash("sha256").update(bufB).digest("hex") },
     identical: bufA.length === bufB.length && totalDiff === 0,
     totalBytesChanged: totalDiff,
     sizeMismatch: bufA.length !== bufB.length,
@@ -791,25 +792,26 @@ async function compareBins(pa, pb, xdfQuery) {
     } catch (e) { out.tableDiff = { error: "XDF parse failed: " + e.message, xdf: xdfPath }; }
   }
 
-  if (anA?.segments && !out.sizeMismatch) {
-    const diffIn = (start, len) => {
-      let n = 0;
-      const end = Math.min(start + len, minLen);
-      for (let i = start; i < end; i++) if (bufA[i] !== bufB[i]) n++;
-      return n;
-    };
-    const os2len = anA.pcm === "P59" ? 0xdfffe : 0x5fffe;
-    out.regions = [
-      { name: "OS header/cal (0x0-0x4000)", bytesChanged: diffIn(0, 0x4000) },
-      { name: "EEPROM data (VIN/serial)", bytesChanged: diffIn(0x4000, 0x4000) },
-      { name: "OS segment 2", bytesChanged: diffIn(0x20000, os2len) },
-      ...anA.segments.filter(s => !s.error).map(s => ({
-        name: s.name, bytesChanged: diffIn(s.start, s.length),
-        calIdA: s.calId, calIdB: anB?.segments?.find(x => x.name === s.name)?.calId,
-      })),
-    ];
+  return Object.assign(out, compareRegions(bufA, anA, bufB, anB));
+}
+
+// A path as the page and the reports use it: "/" on Windows too.
+const webPath = p => path.relative(REPO, p).split(path.sep).join("/");
+
+// A vehicle's .bin against that vehicle's own stock reads. null for a file that
+// is not a vehicle's tune, or is the stock read itself.
+async function againstStock(p, buf, analysis) {
+  const id = webPath(p).match(/^vehicles\/([^/]+)\/tunes\//)?.[1];
+  if (!id || !analysis.osId) return null;
+  const dir = path.join(REPO, "vehicles", id, "tunes", "stock");
+  const names = (await listFiles(dir)).map(f => f.name).filter(n => /\.bin$/i.test(n)).sort();
+  const stocks = [];
+  for (const n of names) {
+    try { const b = await fsp.readFile(path.join(dir, n)); stocks.push({ file: n, buf: b, an: analyzeBuffer(b) }); }
+    catch (e) { stocks.push({ file: n, error: await describeReadError(path.join(dir, n), e) }); }
   }
-  return out;
+  const r = stockMatch(buf, analysis, stocks);
+  return r.file && path.join(dir, r.file) === p ? null : r;
 }
 
 // ---------- routes ----------
@@ -883,7 +885,7 @@ async function handleApi(req, res, url) {
     const buf = await fsp.readFile(p);
     const analysis = analyzeBuffer(buf);
     if (!analysis) return send(200, { analyzable: false, reason: "no platform module recognizes this file (size/signature mismatch — partial or non-Gen3 read?)" });
-    return send(200, { analyzable: true, file: path.relative(REPO, p), ...analysis });
+    return send(200, { analyzable: true, file: webPath(p), ...analysis, stock: await againstStock(p, buf, analysis) });
   }
 
   // ----- segment-aware bin compare -----
@@ -1046,7 +1048,7 @@ async function handleApi(req, res, url) {
       dest = path.join(p.dir, `${p.name}-${Date.now() % 10000}${p.ext}`);
       await fsp.writeFile(dest, body, { flag: "wx" });
     });
-    rel = path.relative(REPO, dest);
+    rel = webPath(dest);
     // Gen3 .bin uploads get analyzed on the way in (read-only; bad-read protection)
     let analysis = null;
     if (ext === ".bin") analysis = analyzeBuffer(body);

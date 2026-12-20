@@ -162,7 +162,8 @@ MegaLogViewer, Excel, and by you on a machine without a licence.
 
 ## Two of my bins look identical — how do I tell what actually changed?
 
-Tunes tab → **Compare two bins**. It reports total bytes changed
+To check a revision against stock, click **analyze** on it: each segment says
+whether it still matches. For any other pair, use Tunes tab → **Compare two bins**. It reports total bytes changed
 plus a per-region breakdown (OS, EEPROM identity block, and each calibration
 segment) and flags cal ID or OS differences. Changes confined to the EEPROM
 region mean identity only — same calibration, different car. That pattern is

@@ -178,6 +178,17 @@ export const EXPLAIN = {
     ],
     next: "If it worked, keep the revision and move to the next range. If not, go back one revision.",
   },
+  stockMatch: {
+    pageOnly: true,        // on the analysis card; the saved compare shows both files in full
+    title: "Against stock",
+    line: "Which parts of this file are still exactly the same as your archived stock read, compared byte for byte.",
+    read: [
+      "A changed segment should be one you meant to edit. Its checksum is stored inside it, so 2 of the changed bytes are usually that.",
+      "EngineCal and Fuel hold engine tuning, TransCal holds shifting, and the Diag segments hold trouble-code settings. Speedo is gearing and tire size.",
+      "A PCM read back after a flash that matches stock does not have your tune in it.",
+    ],
+    next: "To see which tables changed, use Compare two bins with a definition for this OS.",
+  },
   binCompare: {
     title: "Bin compare",
     line: "What differs between two PCM files, first by region and then by table.",

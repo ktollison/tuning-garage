@@ -40,7 +40,7 @@ folder. A bad value is a `400`, a missing file a `404`.
 
 | Endpoint | Returns |
 |---|---|
-| `GET` `/api/analyze` | Gen III bin analysis: OS ID, segment checksums, VIN (`path`) |
+| `GET` `/api/analyze` | Gen III bin analysis: OS ID, segment checksums, VIN, and for a vehicle's tune which segments still match its stock read (`path`) |
 | `GET` `/api/compare` | Two bins compared by region and, with an XDF, by table (`a`, `b`, optional `xdf`) |
 | `GET` `/api/xdf` | Tables and constants in a definition (`path`) |
 | `GET` `/api/xdf-table` | One table's values read through a definition (`xdf`, `bin`, `id`) |

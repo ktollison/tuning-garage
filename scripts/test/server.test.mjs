@@ -222,6 +222,24 @@ try {
     t(/Last flashed: 2026-01-05/.test(fs.readFileSync(path.join(REPO, "vehicles/test-car/vehicle.md"), "utf8")), "and the profile updated with it");
   }
 
+  console.log("— a revision against stock —");
+  {
+    const dir = "vehicles/test-car/tunes/", full = p => path.join(REPO, p);
+    const mk = (edit = () => {}) => { const b = Buffer.alloc(512 * 1024); b[0x503] = 1; b.writeUInt32BE(12212156, 0x504);
+      for (let s = 0; s < 7; s++) { const a = 0x8000 + s * 0x2000; b.writeUInt32BE(a, 0x514 + s * 8); b.writeUInt32BE(a + 0x1fff, 0x518 + s * 8); } edit(b); return b; };
+    fs.mkdirSync(full(dir + "stock"), { recursive: true });
+    const files = { [dir + "stock/stock_2026-01-01_full-read.bin"]: mk(), [dir + "v009_2026-01-09_tuned.bin"]: mk(b => { b[0x8100] = 1; }) };
+    for (const [p, b] of Object.entries(files)) fs.writeFileSync(full(p), b);
+    const [sp, tp] = Object.keys(files), an = async p => (await fetch(`${base}/api/analyze?path=${encodeURIComponent(p)}`)).json();
+    const r = await an(tp);
+    t(r.stock.status === "changed" && r.stock.file === path.basename(sp) && r.file === tp, `a revision is compared with its own stock read (${r.stock.text})`);
+    t((await an(sp)).stock === null, "the stock read is not compared with itself");
+    const c = await (await fetch(`${base}/api/compare?a=${encodeURIComponent(sp)}&b=${encodeURIComponent(tp)}`)).json();
+    t(c.totalBytesChanged === 1 && c.regions.reduce((a, g) => a + g.bytesChanged, 0) === 1 && c.layoutDiffers === false, "and a compare accounts for every byte");
+    for (const p of Object.keys(files)) fs.rmSync(full(p));
+    t((await an(tp)).error, "a missing file is an error, not a match");
+  }
+
   console.log("— reports —");
   {
     const get = async q => { const r = await fetch(`${base}/api/report?${new URLSearchParams(q)}`); return { status: r.status, body: await r.json() }; };

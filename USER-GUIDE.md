@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.56.0**.*
+*Last checked against **v0.57.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -135,6 +135,16 @@ sailed through as somebody's baseline.
 
 Checksum *verification* happens here. Checksum *repair* is UniversalPatcher's
 job, deliberately.
+
+**Against stock.** A revision's `.bin` is also compared with your archived stock
+read, byte for byte. Each segment shows "matches stock" or how many bytes changed,
+so a change you did not mean to make stands out. It warns when anything outside the
+calibration differs, which changing tables never does. Read the PCM back after a
+flash and you can see whether the tune is really in it: a read that matches stock
+means it is not. Only a `.bin` can be checked this way; a `.hpt` cannot be read here.
+
+Checking in a `.bin` revision opens this analysis straight away, with a warning if
+its checksums fail or its VIN is not this car's.
 
 ---
 

@@ -620,7 +620,7 @@ async function compareBins() {
     <div class="note" style="margin-top:10px">${esc(r.a.file.split("/").pop())} → ${esc(r.b.file.split("/").pop())}
       · <b>${r.totalBytesChanged.toLocaleString()} bytes differ</b>
       ${r.sizeMismatch ? ` · <b style="color:var(--warn)">⚠ different sizes (${r.a.size} vs ${r.b.size}) — not the same PCM family?</b>` : ""}
-      ${r.a.osId !== r.b.osId ? ` · <b style="color:var(--warn)">⚠ different OS (${r.a.osId} vs ${r.b.osId})</b>` : ""}</div>
+      ${r.a.osId !== r.b.osId ? ` · <b style="color:var(--warn)">⚠ different OS (${r.a.osId} vs ${r.b.osId})</b>` : ""}${r.layoutDiffers ? ` · <b style="color:var(--warn)">⚠ the segments are not in the same places, so the regions below follow A and do not line up with B</b>` : ""}</div>
     ${learn("binCompare")}
     ${r.regions ? `<table style="margin-top:8px"><tr><th>Region</th><th>Bytes changed</th><th>Cal ID</th></tr>
       ${r.regions.map(g => `<tr ${g.bytesChanged ? "" : `style="opacity:.55"`}><td>${esc(g.name)}</td><td class="num">${g.bytesChanged.toLocaleString()}</td><td class="num">${g.calIdA !== undefined ? (g.calIdA === g.calIdB ? g.calIdA : `<b style="color:var(--warn)">${g.calIdA} → ${g.calIdB}</b>`) : ""}</td></tr>`).join("")}</table>` : ""}
@@ -1109,15 +1109,18 @@ async function analyzeBin(rel) {
   const vprofile = vh().profile || "";
   const osInProfile = vprofile.match(/^\| OS ID \| (.*?) \|$/m)?.[1]?.trim();
   const osKnown = osInProfile && !/fill in/i.test(osInProfile);
+  const st = r.stock, vs = name => { const g = st?.regions?.find(x => x.name === name);
+    return !g ? "" : g.bytesChanged ? ` · <b>${g.bytesChanged.toLocaleString()} byte${g.bytesChanged === 1 ? "" : "s"} changed from stock</b>` : ` · <span class="note">matches stock</span>`; };
   $("#analysis").innerHTML = `
     <div class="note" style="margin-bottom:8px">${esc(r.file)}</div>
     <table>
       <tr><td>PCM</td><td>${esc(r.model || r.pcm || "?")}</td></tr>
       <tr><td>OS ID</td><td><b>${r.osId ?? "?"}</b>${r.osId && !osKnown ? ` — <a href="#" onclick="setOsId(${jsq(r.osId)});return false">set on vehicle profile</a>` : ""}${r.osId && osKnown && String(r.osId) !== osInProfile ? ` — <b style="color:var(--warn)">⚠ vehicle.md says ${esc(osInProfile)}</b>` : ""}</td></tr>
+      ${st ? `<tr><td>Against stock</td><td><b>${esc(st.text)}</b>${st.regions ? `<div class="note">Compared with ${esc(st.file)}</div>` : ""}${(st.warnings || []).map(w => `<div style="color:var(--warn)">⚠ ${esc(w)}</div>`).join("")}${learn("stockMatch")}</td></tr>` : ""}
       <tr><td>OS checksum</td><td>${cs(r.osChecksum)}</td></tr>
-      ${(r.segments || []).map(s => `<tr><td>${esc(s.name)}</td><td>${s.error ? `❌ ${esc(s.error)}` : `cal ${s.calId} ${esc(s.version || "")} · checksum ${cs(s.checksum)}`}</td></tr>`).join("")}
+      ${(r.segments || []).map(s => `<tr><td>${esc(s.name)}</td><td>${s.error ? `❌ ${esc(s.error)}` : `cal ${s.calId} ${esc(s.version || "")} · checksum ${cs(s.checksum)}${vs(s.name)}`}</td></tr>`).join("")}
       ${r.eeprom ? `<tr><td>VIN (draft read)</td><td>${esc(r.eeprom.vin)}${vinRowNote(r.eeprom.vin, vprofile)} · serial ${esc(r.eeprom.serial)} · BCC ${esc(r.eeprom.broadcastCode)}</td></tr>` : ""}
-      <tr><td>SHA-256</td><td style="font-family:ui-monospace,Menlo,monospace;font-size:11px">${r.sha256}</td></tr>
+      <tr><td>SHA-256</td><td style="font-family:ui-monospace,Menlo,monospace;font-size:11px;overflow-wrap:anywhere">${r.sha256}</td></tr>
       ${r.osId ? `<tr><td>Definitions</td><td>${STATE.definitions.some(d => d.osId === String(r.osId))
         ? `✅ XDF in library — <a href="#tunes">definitions/${r.osId}/</a>`
         : `none for OS ${r.osId} yet — sources in <code>definitions/README.md</code>`}</td></tr>` : ""}
@@ -2072,7 +2075,19 @@ async function uploadTune(e) {
         flash(`⚠ ${rev} is saved, but its changelog entry failed: ${err.message} — add it to tunes/CHANGELOG.md by hand`);
       }
     }
+    const a = r.analysis, trouble = [
+      r.vinCheck?.status === "mismatch" ? `Its VIN is ${r.vinCheck.vin}, and this vehicle's is ${r.vinCheck.profileVin}. It may be from another car.` : "",
+      a && a.checksumSummary !== "all checksums OK" ? (/FAILED/.test(a.checksumSummary || "") ? "Its checksums do not match. See which below." : a.warnings?.[0] || "Its checksums could not be verified.") : "",
+      /\.bin$/i.test(r.saved) && !a ? "It is not a full read this app recognizes, so nothing in it was checked." : ""].filter(Boolean);
     await load();
+    if (!/\.bin$/i.test(r.saved)) return false;
+    await analyzeBin(r.saved);
+    if (trouble.length) {
+      const n = document.createElement("div");
+      n.setAttribute("role", "alert"); n.style.cssText = "color:#d03b3b;font-weight:600;margin-bottom:8px";
+      n.innerHTML = `⚠ ${esc(rev)} is saved, but do not flash it until this is explained:<ul style="margin:4px 0 0">${trouble.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+      $("#analysis").prepend(n);
+    }
   } catch (err) { flash("Check-in failed: " + err.message); }
   return false;
 }

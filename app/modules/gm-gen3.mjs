@@ -40,6 +40,22 @@ function wordSum(buf, start, endExclusive) {
   return (65536 - (sum & 0xffff)) & 0xffff;
 }
 
+const os2Length = pcm => (pcm === "P59" ? 0xdfffe : 0x5fffe);
+
+/**
+ * What each stretch of the file holds, from its analysis. null if the segment
+ * table is damaged. Bytes in none of these are filler.
+ */
+export function regionMap(an) {
+  if (!an.segments?.length || an.segments.some(s => s.error)) return null;
+  return [
+    { name: "OS header/cal (0x0-0x4000)", kind: "os", start: 0, length: 0x4000 },
+    { name: "EEPROM data (VIN/serial)", kind: "eeprom", start: 0x4000, length: 0x4000 },
+    { name: "OS segment 2", kind: "os", start: 0x20000, length: os2Length(an.pcm) },
+    ...an.segments.map(s => ({ name: s.name, kind: "cal", start: s.start, length: s.length })),
+  ];
+}
+
 export function detect(buf) {
   return (buf.length === SIZE_P01 || buf.length === SIZE_P59) && buf[0x503] === 1;
 }
@@ -92,7 +108,7 @@ export function analyze(buf) {
   }
 
   // OS checksum: [0,0x4FF) + [0x502,0x3FFF) + OS2 segment
-  const os2len = out.pcm === "P59" ? 0xdfffe : 0x5fffe;
+  const os2len = os2Length(out.pcm);
   let osSum = 0;
   for (let i = 0; i < 0x4ff; i += 2) osSum += be16(buf, i);
   for (let i = 0x502; i < 0x3fff; i += 2) osSum += be16(buf, i);

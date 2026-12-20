@@ -10,6 +10,29 @@ the public project.
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-20
+
+See at a glance which parts of a tune are still stock.
+
+### Added
+
+- **Against stock**: analyzing a `.bin` revision shows which segments still match the
+  archived stock read and how many bytes changed in the rest. It warns when anything
+  outside the calibration differs, and names the stock file it used.
+
+### Changed
+
+- Checking in a `.bin` revision opens its analysis.
+
+### Fixed
+
+- Checking in a `.bin` revision with failed checksums or another car's VIN now warns.
+  Only stock reads did before.
+- Compare two bins lists bytes outside every segment, which were in the total but in
+  no region, counts each byte once, and warns when the two files keep their segments
+  in different places.
+- On Windows the "move to donor files" button was missing from a bin's analysis.
+
 ## [0.56.0] - 2026-12-19
 
 One fueling map for every log of a tune, and trim averages that no longer count
@@ -814,7 +837,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.56.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.57.0...HEAD
+[0.57.0]: https://github.com/ktollison/tuning-garage/compare/v0.56.0...v0.57.0
 [0.56.0]: https://github.com/ktollison/tuning-garage/compare/v0.55.0...v0.56.0
 [0.55.0]: https://github.com/ktollison/tuning-garage/compare/v0.54.0...v0.55.0
 [0.54.0]: https://github.com/ktollison/tuning-garage/compare/v0.53.0...v0.54.0
