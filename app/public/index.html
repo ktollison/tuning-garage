@@ -1049,12 +1049,13 @@ async function relocateToDonor(rel) {
 function tableDiffHtml(td) {
   if (!td) return `<div class="note">Byte-level only. Put an XDF for this OS in the definitions library and the compare will name the actual tables that changed.</div>`;
   if (td.error) return `<div class="note" style="color:var(--warn)">⚠ ${esc(td.error)}</div>`;
-  const settings = td.constants || [], lost = td.undescribed || [];
+  // a switch is a setting whose value is on or off
+  const settings = [...(td.constants || []), ...(td.switches || []).map(s => ({ ...s, units: "switch" }))], lost = td.undescribed || [];
   // what the definition cannot name is said out loud, or the list looks complete
   const rest = lost.length ? `<div class="note" style="color:var(--warn)">⚠ Changed but not named: ${lost.map(u => `${u.bytes.toLocaleString()} byte${u.bytes === 1 ? "" : "s"} in ${esc(u.name)}`).join(", ")}. This definition does not cover them.</div>`
     : td.undescribed && (td.tablesChanged || settings.length) ? `<div class="note">Every changed calibration byte is in a table or setting listed here.</div>` : "";
   const settingsHtml = settings.length ? `<h3 style="margin-top:14px">Settings changed</h3>
-    <table><tr><th>Setting</th><th>A</th><th>B</th><th>Unit</th></tr>${settings.map(c => `<tr><td><b>${esc(c.title)}</b></td><td class="num">${c.from}</td><td class="num">${c.to}</td><td class="note">${esc(c.units || "not stated")}</td></tr>`).join("")}</table>` : "";
+    <table><tr><th>Setting</th><th>A</th><th>B</th><th>Unit</th></tr>${settings.map(c => `<tr><td><b>${esc(c.title)}</b></td><td class="num">${esc(String(c.from))}</td><td class="num">${esc(String(c.to))}</td><td class="note">${esc(c.units || "not stated")}</td></tr>`).join("")}</table>` : "";
   if (!td.tablesChanged) return `<div class="note">Read through <code>${esc(td.xdf)}</code>: none of the ${td.tablesCompared} defined tables differ.</div>${settingsHtml}${rest}`;
   return `
     <h3 style="margin-top:14px">Tables changed — read through ${esc(td.xdf.split("/").pop())}</h3>
@@ -1079,7 +1080,7 @@ async function viewXdf(rel) {
   for (const t of r.tables) (byCat[t.categories?.[0] || "Uncategorised"] ??= []).push(t);
   el.innerHTML = `
     <h3 style="margin-top:14px">${esc(r.title || rel.split("/").pop())}</h3>
-    <div class="note">${esc(r.description || "")} — <b>${r.tableCount}</b> tables, <b>${r.constantCount}</b> constants${r.baseOffset ? `, base offset 0x${r.baseOffset.toString(16)}` : ""}</div>
+    <div class="note">${esc(r.description || "")} — <b>${r.tableCount}</b> tables, <b>${r.constantCount}</b> constants, <b>${r.switchCount}</b> on/off switches${r.baseOffset ? `, base offset 0x${r.baseOffset.toString(16)}` : ""}</div>
     ${Object.entries(byCat).sort().map(([cat, ts]) => `
       <h3>${esc(cat)} <span class="note">(${ts.length})</span></h3>
       <table><tr><th>Table</th><th>Size</th><th>Address</th><th>Format</th><th>Units</th></tr>

@@ -225,7 +225,8 @@ export function binCompareReport(c, meta = {}) {
       td.changed.map(t => [t.title, `${t.changedCells} / ${t.totalCells}`, signed(t.avgDelta, 4), signed(t.maxDelta, 4), t.units || "not stated"])), "");
   else if (td && !td.error) out.push(`No table defined in ${td.xdf} differs.`, "");
   else if (!td || td.error) out.push("Byte-level only: add an XDF for this OS to name the tables that changed.", "");
-  if (td?.constants?.length) out.push("## Settings changed", "", table(["Setting", "A", "B", "Unit"], td.constants.map(s => [s.title, s.from, s.to, s.units || "not stated"])), "");
+  const settings = [...(td?.constants || []), ...(td?.switches || []).map(s => ({ ...s, units: "switch" }))];
+  if (settings.length) out.push("## Settings changed", "", table(["Setting", "A", "B", "Unit"], settings.map(s => [s.title, s.from, s.to, s.units || "not stated"])), "");
   if (td?.undescribed?.length) out.push(`**Changed but not named** (the definition does not cover them): ${td.undescribed.map(u => `${count(u.bytes, "byte")} in ${u.name}`).join(", ")}.`, "");
   return finish(out, ["binCompare"]);
 }

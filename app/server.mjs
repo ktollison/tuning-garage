@@ -40,7 +40,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.59.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.59.1"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -1438,7 +1438,7 @@ async function handleApi(req, res, url) {
       return send(200, {
         ok: true, file: path.relative(REPO, p),
         title: parsed.title, description: parsed.description,
-        baseOffset: parsed.baseOffset, tableCount: parsed.tableCount, constantCount: parsed.constantCount,
+        baseOffset: parsed.baseOffset, tableCount: parsed.tableCount, constantCount: parsed.constantCount, switchCount: parsed.switchCount,
         tables: parsed.tables.map(t => ({
           id: t.id, title: t.title, categories: t.categories, rows: t.rows, cols: t.cols,
           address: t.z?.address, bits: t.z?.bits, units: t.z?.units,

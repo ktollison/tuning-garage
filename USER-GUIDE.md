@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.59.0**.*
+*Last checked against **v0.59.1**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -164,8 +164,8 @@ the app names it (`v001_2026-03-09_maf-cal-pass1.bin`) and writes the changelog
 entry.
 
 **"What changed" is drafted for you** when the file is a `.bin`. The app compares it
-with the base you name, or with stock, and lists each table and setting that
-differs, with where and by how much. Nothing is saved until you check in, and text
+with the base you name, or with stock, and lists each table, setting and on/off
+switch that differs, with where and by how much. Nothing is saved until you check in, and text
 you typed yourself is never replaced.
 
 - It is a draft. Read every line: a change you did not mean to make is the most
@@ -189,7 +189,7 @@ is in your `definitions/` folder, the actual tables:
 ![Table-level bin compare](guide/images/bin-compare.png)
 
 "24 bytes differ in EngineCal" becomes "MAF Airflow: 13 of 85 cells, 12.10 → 12.83
-g/s at 3,250 Hz". Single-value settings are listed too, and changed bytes the
+g/s at 3,250 Hz". Single-value settings and on/off switches are listed too, and changed bytes the
 definition does not cover are counted. This is the answer to *"what did I actually do?"* three weeks later.
 
 ### Step 4 — Work the pre-flash checklist

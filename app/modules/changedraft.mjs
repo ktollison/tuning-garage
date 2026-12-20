@@ -7,9 +7,9 @@
 // always says what it could not name, because a list that looks complete and is
 // not would be worse than a blank line.
 
-export const DRAFT = { maxTables: 15, maxSettings: 15, maxRuns: 3 };
+export const DRAFT = { maxTables: 15, maxSettings: 15, maxSwitches: 15, maxRuns: 3 };
 
-const count = (n, what) => `${n.toLocaleString("en-US")} ${what}${n === 1 ? "" : "s"}`;
+const count = (n, what) => `${n.toLocaleString("en-US")} ${what}${n === 1 ? "" : what.endsWith("ch") ? "es" : "s"}`;
 const sign = v => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v)}`;
 // the definition's decimals, or more when those would hide the change
 const trim = (v, d = 2) => { const r = +v.toFixed(Math.min(d, 10)); return r === 0 && v !== 0 ? +v.toPrecision(2) : r; };
@@ -41,10 +41,11 @@ export function draftChanged({ baseFile, sameOs, base, file, regions, layoutDiff
   const changed = kind => regions.filter(r => kind.includes(r.kind) && r.bytesChanged), bytes = list => list.map(r => `${r.name} (${count(r.bytesChanged, "byte")})`).join(", ");
   const os = changed(["os", "outside"]), cal = changed(["cal"]), items = [];
   if (diff && !diff.error) {
-    const { changed: tables, constants } = diff;
+    const { changed: tables, constants, switches = [] } = diff;
     items.push(...tables.slice(0, DRAFT.maxTables).map(describeTable));
     items.push(...constants.slice(0, DRAFT.maxSettings).map(c => `${c.title}: ${c.from} → ${c.to}${c.units ? ` ${c.units}` : ""}`));
-    const more = [[diff.tablesChanged - Math.min(tables.length, DRAFT.maxTables), "table"], [constants.length - DRAFT.maxSettings, "setting"]].filter(([n]) => n > 0);
+    items.push(...switches.slice(0, DRAFT.maxSwitches).map(s => `${s.title}: ${s.from} → ${s.to}`));
+    const more = [[diff.tablesChanged - Math.min(tables.length, DRAFT.maxTables), "table"], [constants.length - DRAFT.maxSettings, "setting"], [switches.length - DRAFT.maxSwitches, "on/off switch"]].filter(([n]) => n > 0);
     if (more.length) items.push(`and ${more.map(([n, w]) => count(n, `more ${w}`)).join(" and ")}, listed in Compare two bins`);
     if (diff.undescribed?.length) items.push(`NOT NAMED, because the definition does not cover them: ${diff.undescribed.map(u => `${count(u.bytes, "byte")} in ${u.name}`).join(", ")}`);
   } else if (cal.length) items.push(`tables not named, because there is ${diff?.error ? "no readable" : "no"} XDF for OS ${file.osId}; changed segments: ${bytes(cal)}`);

@@ -10,6 +10,16 @@ the public project.
 
 ## [Unreleased]
 
+## [0.59.1] - 2026-12-20
+
+Comparing two bins now names on/off switches, such as long-term fuel trim enable.
+
+### Fixed
+
+- **On/off switches** are compared, listed and drafted by name ("off → on"). They were
+  skipped, so turning one off only showed up as a changed byte with no name.
+- Another bit changing in a switch's byte still counts as changed but not named.
+
 ## [0.59.0] - 2026-12-20
 
 Check in a `.bin` and the changelog's "What changed" is drafted for you.
@@ -871,7 +881,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.59.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.59.1...HEAD
+[0.59.1]: https://github.com/ktollison/tuning-garage/compare/v0.59.0...v0.59.1
 [0.59.0]: https://github.com/ktollison/tuning-garage/compare/v0.58.0...v0.59.0
 [0.58.0]: https://github.com/ktollison/tuning-garage/compare/v0.57.0...v0.58.0
 [0.57.0]: https://github.com/ktollison/tuning-garage/compare/v0.56.0...v0.57.0

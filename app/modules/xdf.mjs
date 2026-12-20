@@ -159,12 +159,24 @@ export function parseXdf(text) {
     };
   });
 
+  // on/off switches: the bits in <mask> are set when the switch is on
+  const switches = kids(fmt, "XDFFLAG").map(f => {
+    const a = kid(f, "EMBEDDEDDATA")?.attrs || {}, rawAddr = hex(a.mmedaddress);
+    return {
+      id: f.attrs.uniqueid || "", title: txt(f, "title"),
+      address: rawAddr === null ? null : (subtract ? rawAddr - baseOffset : rawAddr + baseOffset),
+      bits: Number(a.mmedelementsizebits || 8),
+      lsbFirst: !!(Number(a.mmedtypeflags || 0) & 0x02),
+      mask: hex(txt(f, "mask")) || 0,
+    };
+  });
+
   return {
     title: hdr ? txt(hdr, "deftitle") : "",
     description: hdr ? txt(hdr, "description") : "",
     baseOffset, subtract,
-    tableCount: tables.length, constantCount: constants.length,
-    tables, constants,
+    tableCount: tables.length, constantCount: constants.length, switchCount: switches.length,
+    tables, constants, switches,
   };
 }
 
@@ -233,10 +245,11 @@ function pair(a, b, decimals) {
   return [a, b];
 }
 
-// Every byte a definition covers, so changed bytes it does not cover are reported.
-function describedBytes(xdf, length) {
+// Every bit a definition covers, one mask per byte of the file, so changes it
+// does not cover are reported. A switch covers only its own bits of its byte.
+function describedBits(xdf, length) {
   const seen = new Uint8Array(length);
-  const mark = (at, n) => { if (at >= 0) seen.fill(1, at, at + n); };
+  const mark = (at, n) => { if (at >= 0) seen.fill(0xff, at, at + n); };
   for (const { z, rows, cols } of xdf.tables) {
     if (z?.address == null) continue;
     const n = z.bits / 8, rowStride = z.majorStrideBytes || cols * n, colStride = z.minorStrideBytes || n;
@@ -245,13 +258,17 @@ function describedBytes(xdf, length) {
   for (const t of xdf.tables) for (const ax of [t.x, t.y])
     if (ax?.address != null && !ax.labels?.length) mark(ax.address, (ax.indexCount || (ax === t.x ? t.cols : t.rows)) * ax.bits / 8);
   for (const c of xdf.constants) if (c.address !== null) mark(c.address, c.bits / 8);
+  for (const s of xdf.switches) if (s.address !== null) for (let i = 0, n = s.bits / 8; i < n; i++) {
+    const at = s.address + (s.lsbFirst ? i : n - 1 - i);
+    if (at >= 0 && at < length) seen[at] |= (s.mask >>> (8 * i)) & 0xff;
+  }
   return seen;
 }
 
 /**
  * regions: the calibration segments, [{ name, start, length, skip }], where
  * skip is the size of the checksum each one starts with. With them, changed
- * bytes that no table or setting covers are counted in `undescribed`.
+ * bytes that no table, setting or switch covers are counted in `undescribed`.
  */
 export function diffTables(bufA, bufB, xdf, { limit = 200, regions = null } = {}) {
   const changed = [];
@@ -311,19 +328,28 @@ export function diffTables(bufA, bufB, xdf, { limit = 200, regions = null } = {}
     constants.push({ title: c.title, units: ok ? c.units : "raw, the definition's formula gives no value", from, to });
   }
 
+  const switches = [];
+  for (const s of xdf.switches) {
+    if (s.address === null || !s.mask) continue;
+    const [ra, rb] = [bufA, bufB].map(b => readCell(b, s.address, s.bits, false, s.lsbFirst));
+    if (ra === null || rb === null) continue;
+    const a = (ra & s.mask) >>> 0, b = (rb & s.mask) >>> 0, state = v => v === 0 ? "off" : v === s.mask ? "on" : `partly on (0x${v.toString(16)})`;
+    if (a !== b) switches.push({ title: s.title, from: state(a), to: state(b) });
+  }
+
   let undescribed = null;
   if (regions) {
-    const seen = describedBytes(xdf, bufA.length);
+    const seen = describedBits(xdf, bufA.length);
     undescribed = regions.map(({ name, start, length, skip = 0 }) => {
       let bytes = 0;
-      for (let i = start + skip; i < start + length; i++) if (bufA[i] !== bufB[i] && !seen[i]) bytes++;
+      for (let i = start + skip; i < start + length; i++) if ((bufA[i] ^ bufB[i]) & ~seen[i]) bytes++;
       return { name, bytes };
     }).filter(u => u.bytes);
   }
   return {
-    tablesCompared: compared, constantsCompared: xdf.constants.length,
+    tablesCompared: compared, constantsCompared: xdf.constants.length, switchesCompared: xdf.switches.length,
     tablesChanged: changed.length,
-    changed: changed.slice(0, limit), constants, undescribed,
+    changed: changed.slice(0, limit), constants, switches, undescribed,
     note: "Table-level differences read through the XDF. Values depend on the definition being correct for this OS — a wrong XDF produces confident nonsense. Draft readings.",
   };
 }

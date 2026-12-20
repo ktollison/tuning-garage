@@ -209,7 +209,7 @@ export const EXPLAIN = {
     read: [
       "A cal ID names the calibration in that region. A change in the EEPROM region alone is identity (VIN, serial), not tuning.",
       "SHA-256 is a fingerprint: the same value means the same file, byte for byte.",
-      "With a definition for this OS, changes are named as tables (a grid of values) and settings (a single value).",
+      "With a definition for this OS, changes are named as tables (a grid of values) and settings (a single value, or a switch that is on or off).",
       "A definition covers only part of the file. “Changed but not named” counts the bytes it knows nothing about, so the list above it is not the whole story.",
     ],
     next: "Anything listed that you did not mean to change is worth explaining before you flash.",

@@ -9,16 +9,17 @@ const t = (c, m) => { console.log((c ? "✓ " : "✗ ") + m); if (!c) process.ex
 const labels = (id, v, unit) => `<XDFAXIS id="${id}"><indexcount>${v.length}</indexcount><units>${unit}</units>${v.map((x, i) => `<LABEL index="${i}" value="${x}" />`).join("")}</XDFAXIS>`;
 const table = (title, at, rows, cols, eq, axes = "", z = "") => `<XDFTABLE uniqueid="${at}"><title>${title}</title>${axes}<XDFAXIS id="z"><EMBEDDEDDATA mmedaddress="${at}" mmedelementsizebits="16" mmedrowcount="${rows}" mmedcolcount="${cols}" />${z}<MATH equation="${eq}"><VAR id="X" /></MATH></XDFAXIS></XDFTABLE>`;
 const setting = (title, at, eq, unit) => `<XDFCONSTANT uniqueid="${at}"><title>${title}</title><EMBEDDEDDATA mmedaddress="${at}" mmedelementsizebits="16" /><units>${unit}</units><MATH equation="${eq}"><VAR id="X" /></MATH></XDFCONSTANT>`;
+const flag = (title, at, mask) => `<XDFFLAG uniqueid="${at}"><title>${title}</title><EMBEDDEDDATA mmedaddress="${at}" mmedelementsizebits="8" /><mask>${mask}</mask></XDFFLAG>`;
 const HZ = Array.from({ length: 10 }, (_, i) => 3000 + 125 * i), RPM = [800, 1200, 1600, 2000], KPA = [20, 40, 60];
 const xdf = parseXdf(`<XDFFORMAT version="1.60"><XDFHEADER><BASEOFFSET offset="0" subtract="0" /></XDFHEADER>
 ${table("MAF Airflow", "0x100", 10, 1, "X/128", labels("x", ["0.00"], "g/s") + labels("y", HZ, "Hz"), "<decimalpl>3</decimalpl>")}
 ${table("Spark High Octane", "0x200", 3, 4, "X/10", labels("x", RPM, "RPM") + labels("y", KPA, "kPa"), "<units>deg</units><decimalpl>1</decimalpl>")}
-${setting("PE Enable MAP", "0x300", "X/10", "kPa")}${setting("Broken", "0x310", "1/(X-5)", "x")}</XDFFORMAT>`);
+${setting("PE Enable MAP", "0x300", "X/10", "kPa")}${setting("Broken", "0x310", "1/(X-5)", "x")}${flag("LTFT Enable", "0x320", "0x01")}</XDFFORMAT>`);
 const REGIONS = [{ name: "EngineCal", start: 0x80, length: 0x400, skip: 2 }, { name: "Fuel", start: 0x600, length: 0x100, skip: 2 }];
 const A = Buffer.alloc(0x800);
 HZ.forEach((_, i) => A.writeUInt16BE(1200 + 150 * i, 0x100 + i * 2));
 for (let i = 0; i < 12; i++) A.writeUInt16BE(200 + i * 10, 0x200 + i * 2);
-A.writeUInt16BE(800, 0x300); A.writeUInt16BE(9, 0x310);
+A.writeUInt16BE(800, 0x300); A.writeUInt16BE(9, 0x310); A[0x320] = 0x01;
 const draft = (edit, over = {}) => {
   const B = Buffer.from(A); edit(B);
   const diff = diffTables(A, B, xdf, { regions: REGIONS });
@@ -46,6 +47,14 @@ console.log("— nothing left out quietly —");
   const s = draft(b => w(b, 0x300, () => 650));
   t(/PE Enable MAP: 80 → 65 kPa/.test(s.text), "a single-value setting is listed");
   t(/Broken: 9 → 5 raw/.test(draft(b => w(b, 0x310, () => 5)).text), "even when its formula gives no value");
+  const off = draft(b => { b[0x320] = 0; });
+  t(/LTFT Enable: on → off/.test(off.text) && !/NOT NAMED/.test(off.text), "an on/off switch is listed by name");
+  const bit = draft(b => { b[0x320] = 0x81; });
+  t(!/LTFT Enable/.test(bit.text) && /NOT NAMED.*1 byte in EngineCal/.test(bit.text), "another bit of its byte is not the switch, and is not hidden");
+  const wide = parseXdf('<XDFFORMAT><XDFHEADER><BASEOFFSET offset="0" subtract="0" /></XDFHEADER><XDFFLAG uniqueid="0x1"><title>Wide</title><EMBEDDEDDATA mmedaddress="0x320" mmedelementsizebits="16" /><mask>0x0180</mask></XDFFLAG></XDFFORMAT>');
+  const W1 = Buffer.from(A), W2 = Buffer.from(A); W1.writeUInt16BE(0x0180, 0x320); W2.writeUInt16BE(0x0102, 0x320);
+  const wd = diffTables(W1, W2, wide, { regions: REGIONS });
+  t(wd.switches[0]?.from === "on" && wd.switches[0]?.to === "partly on (0x100)" && wd.undescribed[0]?.bytes === 1, "a two-byte switch reads its mask high byte first");
   const fine = parseXdf(`<XDFFORMAT><XDFHEADER><BASEOFFSET offset="0" subtract="0" /></XDFHEADER>${table("Fine", "0x100", 2, 1, "X*0.0001")}</XDFFORMAT>`);
   const B = Buffer.from(A); w(B, 0x100, v => v + 1);
   const d = diffTables(A, B, fine);
@@ -57,8 +66,10 @@ console.log("— nothing left out quietly —");
   t(/OUTSIDE THE CALIBRATION.*OS segment 2 \(4 bytes\)/.test(os.text), "a change outside the calibration stands out");
   const many = draftChanged({ baseFile: "s", sameOs: true, base: {}, file: {}, regions: [], diff: { tablesChanged: 20, changed: Array.from({ length: 20 }, (_, i) => ({ title: `T${i}`, changedCells: 1, totalCells: 2 })), constants: [], undescribed: [] } });
   t(many.items.length === DRAFT.maxTables + 1 && /and 5 more tables/.test(many.text), "a long list is cut, and says by how many");
-  const rep = binCompareReport({ a: { file: "a", size: 1, sha256: "a".repeat(64) }, b: { file: "b", size: 1, sha256: "b".repeat(64) }, totalBytesChanged: 4, tableDiff: { xdf: "d", ...s.diff, undescribed: [{ name: "Fuel", bytes: 3 }] } });
-  t(/Settings changed[\s\S]*PE Enable MAP[\s\S]*3 bytes in Fuel/.test(rep), "the saved compare carries settings and unnamed bytes");
+  const sw = draftChanged({ baseFile: "s", sameOs: true, base: {}, file: {}, regions: [], diff: { tablesChanged: 0, changed: [], constants: [], switches: Array.from({ length: 18 }, (_, i) => ({ title: `S${i}`, from: "on", to: "off" })), undescribed: [] } });
+  t(/and 3 more on\/off switches/.test(sw.text), "so is a long list of switches");
+  const rep = binCompareReport({ a: { file: "a", size: 1, sha256: "a".repeat(64) }, b: { file: "b", size: 1, sha256: "b".repeat(64) }, totalBytesChanged: 4, tableDiff: { xdf: "d", ...s.diff, switches: off.diff.switches, undescribed: [{ name: "Fuel", bytes: 3 }] } });
+  t(/Settings changed[\s\S]*PE Enable MAP[\s\S]*LTFT Enable[^\n]*on[^\n]*off[^\n]*switch[\s\S]*3 bytes in Fuel/.test(rep), "the saved compare carries settings, switches and unnamed bytes");
 }
 
 console.log("— when there is nothing to compare with —");
