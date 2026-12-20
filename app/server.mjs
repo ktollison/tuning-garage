@@ -14,13 +14,14 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import crypto from "node:crypto";
-import { analyzeBuffer } from "./modules/index.mjs";
+import { analyzeBuffer, regionMap } from "./modules/index.mjs";
 import { analyze as analyzeLog, FUELS, parseCsv, normalizeTime, compareAnalyses, mixtureLint } from "./modules/loganalysis.mjs";
 import { planImport, MAX_LOG_BYTES } from "./modules/logimport.mjs";
 import { compareRegions, stockMatch } from "./modules/stockmatch.mjs";
 import { combineKnock } from "./modules/knockmap.mjs";
 import { combineFuel } from "./modules/fuelmap.mjs";
 import { readMafTable } from "./modules/maftable.mjs";
+import { draftChanged, fillEntry } from "./modules/changedraft.mjs";
 import { indexLog, graphData } from "./modules/loggraph.mjs";
 import { logReport, logCompareReport, vehicleReport, binCompareReport } from "./modules/report.mjs";
 import { EXPLAIN, REJECTS, ROLE_NAMES, GLOSSARY } from "./modules/explain.mjs";
@@ -39,7 +40,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.58.0"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.59.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -784,14 +785,21 @@ async function compareBins(pa, pb, xdfQuery) {
   if (!xdfPath && anA?.osId && anA.osId === anB?.osId) {
     xdfPath = await definitionFor(anA.osId);
   }
-  if (xdfPath) {
-    try {
-      const xdf = parseXdf(await fsp.readFile(safeJoin(REPO, xdfPath), "utf8"));
-      out.tableDiff = { xdf: xdfPath, ...diffTables(bufA, bufB, xdf) };
-    } catch (e) { out.tableDiff = { error: "XDF parse failed: " + e.message, xdf: xdfPath }; }
-  }
+  if (xdfPath) out.tableDiff = await tableDiff(bufA, anA, bufB, xdfPath);
+  // the cell-by-cell list is for the changelog draft; the page has its examples
+  for (const t of out.tableDiff?.changed || []) delete t.deltas;
 
   return Object.assign(out, compareRegions(bufA, anA, bufB, anB));
+}
+
+// Two bins through one definition. Every calibration segment starts with its
+// own 2-byte checksum, which changes with any edit and is not a setting.
+async function tableDiff(bufA, anA, bufB, xdfPath) {
+  try {
+    const xdf = parseXdf(await fsp.readFile(safeJoin(REPO, xdfPath), "utf8"));
+    const cal = bufA.length === bufB.length && regionMap(anA)?.filter(r => r.kind === "cal").map(r => ({ ...r, skip: 2 }));
+    return { xdf: xdfPath, ...diffTables(bufA, bufB, xdf, { regions: cal || null }) };
+  } catch (e) { return { error: "XDF parse failed: " + e.message, xdf: xdfPath }; }
 }
 
 // A path as the page and the reports use it: "/" on Windows too.
@@ -819,21 +827,28 @@ async function definitionFor(osId) {
   return cand ? path.join("definitions", String(osId), cand.name) : null;
 }
 
+// The .bin of a tune, or the stock read when the tune has none: the oldest one
+// with good checksums. `own` names the tune's file, so the caller can say which.
+async function tuneBin(id, rev) {
+  const dir = path.join(REPO, "vehicles", id, "tunes"), bins = async d => (await listFiles(d)).map(f => f.name).filter(n => /\.bin$/i.test(n)).sort();
+  const own = rev && rev !== "v000" ? (await bins(dir)).filter(n => n.startsWith(rev)).at(-1) : null;
+  let pick = null;
+  for (const n of own ? [own] : await bins(path.join(dir, "stock"))) {
+    const buf = await fsp.readFile(path.join(dir, own ? "" : "stock", n)), an = analyzeBuffer(buf);
+    if (!an?.osId) continue;
+    const good = an.checksumSummary === "all checksums OK";
+    if (!pick || (good && !pick.good)) pick = { n, buf, an, good };
+  }
+  return { own, pick };
+}
+
 // The MAF table to trace a log on: from the .bin of the tune it was recorded
 // on, else from the stock read. The answer always says which file it used.
 async function mafTableFor(p) {
   const [, id, rev] = webPath(p).match(/^vehicles\/([^/]+)\/datalogs\/(?:.*_(v\d{3})_)?/) || [];
   if (!id) return null;
-  const dir = path.join(REPO, "vehicles", id, "tunes"), bins = async d => (await listFiles(d)).map(f => f.name).filter(n => /\.bin$/i.test(n)).sort();
   try {
-    const own = rev && rev !== "v000" ? (await bins(dir)).filter(n => n.startsWith(rev)).at(-1) : null;
-    let pick = null;
-    for (const n of own ? [own] : await bins(path.join(dir, "stock"))) {
-      const buf = await fsp.readFile(path.join(dir, own ? "" : "stock", n)), an = analyzeBuffer(buf);
-      if (!an?.osId) continue;
-      const good = an.checksumSummary === "all checksums OK";
-      if (!pick || (good && !pick.good)) pick = { n, buf, an, good };
-    }
+    const { own, pick } = await tuneBin(id, rev);
     if (!pick) return { reason: `it needs a full .bin read of ${rev || "the tune"} or of stock${own ? `, and ${own} could not be read as one` : ""}` };
     const source = { file: pick.n, kind: own || rev === "v000" ? "rev" : "stock", rev }, xdf = await definitionFor(pick.an.osId);
     if (!xdf) return { source, reason: `it needs an XDF for OS ${pick.an.osId} in definitions/${pick.an.osId}/` };
@@ -1228,6 +1243,21 @@ async function handleApi(req, res, url) {
     return send(200, { saved: path.relative(REPO, dest) });
   }
 
+  // ----- draft a revision's "Changed" line from its .bin; writes nothing -----
+  if (req.method === "POST" && url.pathname === "/api/draftchanges") {
+    const id = q.get("vehicle") || "", vdir = safeJoin(REPO, path.join("vehicles", id));
+    if (!id || !fs.existsSync(vdir)) return send(400, { error: `unknown vehicle: ${id}` });
+    const typed = (q.get("base") || "").trim().toLowerCase(), rev = typed.match(/^v\d{3}\b/)?.[0] || null;
+    const buf = await readBody(req), an = analyzeBuffer(buf);
+    if (!an?.osId) return send(200, { ok: true, text: "", reason: "this is not a full .bin read the app recognizes" });
+    const { own, pick } = await tuneBin(id, rev);
+    if (!pick) return send(200, { ok: true, text: "", reason: own ? `${own} could not be read as a full .bin` : "there is no stock .bin to compare it with" });
+    const sameOs = pick.an.osId === an.osId && pick.buf.length === buf.length, xdf = sameOs && await definitionFor(an.osId);
+    const diff = xdf ? await tableDiff(pick.buf, pick.an, buf, xdf) : null;
+    return send(200, { ok: true, base: pick.n, xdf: xdf ? path.basename(xdf) : null, noBinFor: rev && rev !== "v000" && !own ? rev : null,
+      ...draftChanged({ baseFile: pick.n, sameOs, base: pick.an, file: an, diff, ...(sameOs ? compareRegions(pick.buf, pick.an, buf, an) : {}) }) });
+  }
+
   // ----- changelog entry (prepended below the --- separator) -----
   if (req.method === "POST" && url.pathname === "/api/changelog") {
     const b = await jsonBody();
@@ -1235,6 +1265,12 @@ async function handleApi(req, res, url) {
     let text = await readText(file);
     // each field is one bullet: a line break would start a line the format does not have
     const oneLine = v => String(v || "").replace(/\s*[\r\n]+\s*/g, " ").trim();
+    // a second format of a checked-in tune: only what its entry leaves blank
+    if (b.fill) {
+      const r = fillEntry(text, validRev(b.rev), { Base: oneLine(b.base), Changed: oneLine(b.changed), Why: oneLine(b.why) });
+      if (r?.filled.length) await writeAtomic(file, r.text);
+      return send(200, { ok: true, entry: !!r, filled: r?.filled || [], kept: r?.kept || [] });
+    }
     const entry = [
       `## ${validRev(b.rev)} — ${validDate(b.date)} — ${oneLine(b.title)}`.trimEnd(),
       `- **Base:** ${oneLine(b.base)}`,

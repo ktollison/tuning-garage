@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.58.0**.*
+*Last checked against **v0.59.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -163,9 +163,23 @@ a new name. The app doesn't edit tunes.
 the app names it (`v001_2026-03-09_maf-cal-pass1.bin`) and writes the changelog
 entry.
 
+**"What changed" is drafted for you** when the file is a `.bin`. The app compares it
+with the base you name, or with stock, and lists each table and setting that
+differs, with where and by how much. Nothing is saved until you check in, and text
+you typed yourself is never replaced.
+
+- It is a draft. Read every line: a change you did not mean to make is the most
+  useful thing it can show you.
+- **"Not named"** counts changed bytes your XDF does not cover. It may know less
+  than half of the file, so those lines matter.
+- With no XDF for the OS, it names the changed segments instead of tables.
+- A base kept only as `.hpt` cannot be compared. The draft is then against stock,
+  and says so.
+
 Have the same tune as both `.hpt` and `.bin`? Use **Check in as → v001** for the
 second one. They share a revision number and one changelog entry — never two
-numbers for the same tune.
+numbers for the same tune. Lines the entry left blank are filled in from the form;
+lines already written are left alone.
 
 ### Step 3 — See exactly what changed
 
@@ -174,8 +188,9 @@ is in your `definitions/` folder, the actual tables:
 
 ![Table-level bin compare](guide/images/bin-compare.png)
 
-"4 bytes differ in EngineCal" becomes "MAF Airflow: 3 of 8 cells, 56.75 → 60.15
-g/s". This is the answer to *"what did I actually do?"* three weeks later.
+"24 bytes differ in EngineCal" becomes "MAF Airflow: 13 of 85 cells, 12.10 → 12.83
+g/s at 3,250 Hz". Single-value settings are listed too, and changed bytes the
+definition does not cover are counted. This is the answer to *"what did I actually do?"* three weeks later.
 
 ### Step 4 — Work the pre-flash checklist
 

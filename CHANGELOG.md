@@ -10,6 +10,26 @@ the public project.
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-20
+
+Check in a `.bin` and the changelog's "What changed" is drafted for you.
+
+### Added
+
+- **Drafted changes**: choosing a `.bin` at check-in compares it with its base and lists
+  each table and setting that differs, with where and by how much. You edit it before
+  anything is saved, and text you typed is never replaced.
+- Attaching a second format to a revision fills in the blank lines of its changelog
+  entry. Before, anything typed in the form was dropped.
+
+### Fixed
+
+- **Compare two bins** now lists single-value settings. It compared only tables, so a
+  changed limit or threshold went unmentioned.
+- It counts changed bytes the definition does not cover, instead of letting the list
+  look complete.
+- It no longer misses an edit smaller than the decimals a table is shown with.
+
 ## [0.58.0] - 2026-12-20
 
 See fuel trims on your own MAF table, with new values in g/s.
@@ -851,7 +871,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.58.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.59.0...HEAD
+[0.59.0]: https://github.com/ktollison/tuning-garage/compare/v0.58.0...v0.59.0
 [0.58.0]: https://github.com/ktollison/tuning-garage/compare/v0.57.0...v0.58.0
 [0.57.0]: https://github.com/ktollison/tuning-garage/compare/v0.56.0...v0.57.0
 [0.56.0]: https://github.com/ktollison/tuning-garage/compare/v0.55.0...v0.56.0

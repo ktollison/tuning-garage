@@ -240,6 +240,29 @@ try {
     t((await an(tp)).error, "a missing file is an error, not a match");
   }
 
+  console.log("— the changelog drafted at check-in —");
+  {
+    const car = "vehicles/test-car/", full = p => path.join(REPO, p), stock = full(car + "tunes/stock/stock_2026-01-01_full-read.bin"), defs = full("definitions/12212156");
+    const mk = (edit = () => {}) => { const b = Buffer.alloc(512 * 1024); b[0x503] = 1; b.writeUInt32BE(12212156, 0x504);
+      for (let s = 0; s < 7; s++) { const a = 0x8000 + s * 0x2000; b.writeUInt32BE(a, 0x514 + s * 8); b.writeUInt32BE(a + 0x1fff, 0x518 + s * 8); } edit(b); return b; };
+    const ask = async (body, from = "") => (await fetch(`${base}/api/draftchanges?${new URLSearchParams({ vehicle: "test-car", base: from })}`, { method: "POST", headers: W, body })).json();
+    const tuned = mk(b => { b.writeUInt16BE(640, 0x8200); b[0x8300] = 7; }), log = full(car + "tunes/CHANGELOG.md"), before = fs.readFileSync(log, "utf8");
+    t(/no stock \.bin/.test((await ask(tuned)).reason), "with no stock read there is a reason instead of a draft");
+    fs.mkdirSync(path.dirname(stock), { recursive: true }); fs.writeFileSync(stock, mk());
+    t(/no XDF for OS 12212156; changed segments: EngineCal \(3 bytes\)/.test((await ask(tuned)).text), "with no definition it names the segment");
+    fs.mkdirSync(defs, { recursive: true });
+    fs.writeFileSync(path.join(defs, "t.xdf"), '<XDFFORMAT><XDFHEADER><BASEOFFSET offset="0" subtract="0" /></XDFHEADER><XDFCONSTANT uniqueid="0x1"><title>PE MAP</title><EMBEDDEDDATA mmedaddress="0x8200" mmedelementsizebits="16" /><units>kPa</units><MATH equation="X/10"><VAR id="X" /></MATH></XDFCONSTANT></XDFFORMAT>');
+    const d = await ask(tuned, "v005");
+    t(/PE MAP: 0 → 64 kPa/.test(d.text) && /NOT NAMED.*1 byte in EngineCal/.test(d.text) && d.noBinFor === "v005", "with one it names the setting, the byte it cannot, and a base that has no .bin");
+    t(/not a full \.bin/.test((await ask(Buffer.from("hello"))).reason), "a file that is not a read gets a reason");
+    t(fs.readFileSync(log, "utf8") === before && !fs.readdirSync(full(car + "tunes")).some(f => /draft/.test(f)), "and drafting writes nothing");
+    await post("/api/changelog", { vehicle: "test-car", rev: "v007", title: "pair", changed: "", why: "mine" });
+    const f = await (await post("/api/changelog", { fill: true, vehicle: "test-car", rev: "v007", changed: "MAF\n## v999 fake", why: "other" })).json();
+    const after = fs.readFileSync(log, "utf8");
+    t(f.filled.join() === "Changed" && f.kept.join() === "Why" && /- \*\*Changed:\*\* MAF ## v999 fake\n- \*\*Why:\*\* mine/.test(after) && !/^## v999/m.test(after), "attaching a second format completes a blank line and leaves a written one");
+    fs.writeFileSync(log, before); fs.rmSync(stock); fs.rmSync(defs, { recursive: true });
+  }
+
   console.log("— a log on the MAF table —");
   {
     const car = "vehicles/test-car/", full = p => path.join(REPO, p), defs = full("definitions/12212156");

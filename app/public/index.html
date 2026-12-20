@@ -486,7 +486,7 @@ function tunes() {
     <details><summary>Check in a new revision</summary>
       <form onsubmit="return uploadTune(event)">
         <div class="row">
-          <div><label>File</label><input type="file" name="file" required></div>
+          <div><label>File</label><input type="file" name="file" required onchange="draftChanges(this.form)"></div>
           <div><label>Short description (goes in filename)</label><input name="desc" placeholder="maf-cal-pass1" required></div>
           <div><label>Check in as</label><select name="rev">
             <option value="">next revision (new)</option>
@@ -495,10 +495,11 @@ function tunes() {
           </select></div>
         </div>
         <div class="row">
-          <div><label>Base (stock or vNNN)</label><input name="base" placeholder="stock"></div>
+          <div><label>Base (stock or vNNN)</label><input name="base" placeholder="stock" onchange="draftChanges(this.form)"></div>
           <div><label>Title for changelog</label><input name="title" placeholder="First MAF correction"></div>
         </div>
-        <label>What changed (tables, ranges, before → after)</label><textarea name="changed"></textarea>
+        <label>What changed (tables, ranges, before → after)</label><textarea name="changed" rows="5"></textarea>
+        <div class="note" data-draft role="status">Choose a .bin and this is drafted for you by comparing it with its base.</div>
         <label>Why (what the datalog showed)</label><textarea name="why"></textarea>
         <div class="actions"><button class="btn primary">Check in (next vNNN + changelog entry)</button></div>
       </form>
@@ -1048,18 +1049,24 @@ async function relocateToDonor(rel) {
 function tableDiffHtml(td) {
   if (!td) return `<div class="note">Byte-level only. Put an XDF for this OS in the definitions library and the compare will name the actual tables that changed.</div>`;
   if (td.error) return `<div class="note" style="color:var(--warn)">⚠ ${esc(td.error)}</div>`;
-  if (!td.tablesChanged) return `<div class="note">Read through <code>${esc(td.xdf)}</code>: none of the ${td.tablesCompared} defined tables differ — the changed bytes are outside anything this definition maps.</div>`;
+  const settings = td.constants || [], lost = td.undescribed || [];
+  // what the definition cannot name is said out loud, or the list looks complete
+  const rest = lost.length ? `<div class="note" style="color:var(--warn)">⚠ Changed but not named: ${lost.map(u => `${u.bytes.toLocaleString()} byte${u.bytes === 1 ? "" : "s"} in ${esc(u.name)}`).join(", ")}. This definition does not cover them.</div>`
+    : td.undescribed && (td.tablesChanged || settings.length) ? `<div class="note">Every changed calibration byte is in a table or setting listed here.</div>` : "";
+  const settingsHtml = settings.length ? `<h3 style="margin-top:14px">Settings changed</h3>
+    <table><tr><th>Setting</th><th>A</th><th>B</th><th>Unit</th></tr>${settings.map(c => `<tr><td><b>${esc(c.title)}</b></td><td class="num">${c.from}</td><td class="num">${c.to}</td><td class="note">${esc(c.units || "not stated")}</td></tr>`).join("")}</table>` : "";
+  if (!td.tablesChanged) return `<div class="note">Read through <code>${esc(td.xdf)}</code>: none of the ${td.tablesCompared} defined tables differ.</div>${settingsHtml}${rest}`;
   return `
     <h3 style="margin-top:14px">Tables changed — read through ${esc(td.xdf.split("/").pop())}</h3>
     <table><tr><th>Table</th><th>Cells</th><th>Avg Δ</th><th>Max Δ</th><th>Examples</th></tr>
       ${td.changed.map(t => `<tr>
         <td><b>${esc(t.title)}</b>${t.categories?.length ? `<div class="note">${esc(t.categories.join(" / "))}</div>` : ""}${t.layoutAmbiguous ? `<div class="note" style="color:var(--warn)">⚠ ambiguous row/col layout flag — verify orientation</div>` : ""}</td>
         <td class="num">${t.changedCells} / ${t.totalCells}</td>
-        <td class="num">${t.avgDelta > 0 ? "+" : ""}${t.avgDelta}${esc(t.units || "")}</td>
-        <td class="num">${t.maxDelta > 0 ? "+" : ""}${t.maxDelta}${esc(t.units || "")}</td>
-        <td class="note">${t.examples.map(e => `${esc(String(e.y))}/${esc(String(e.x))}: ${e.from}→${e.to}`).join("<br>")}</td>
+        <td class="num">${t.avgDelta > 0 ? "+" : ""}${t.avgDelta} ${esc(t.units || "")}</td>
+        <td class="num">${t.maxDelta > 0 ? "+" : ""}${t.maxDelta} ${esc(t.units || "")}</td>
+        <td class="note">${t.examples.map(e => `${[t.yRange && e.y, t.xRange && e.x].filter(v => v != null).map(v => esc(String(v))).join("/")}: ${e.from}→${e.to}`).join("<br>")}</td>
       </tr>`).join("")}
-    </table>
+    </table>${settingsHtml}${rest}
     <div class="note">${esc(td.note)}</div>`;
 }
 
@@ -2086,6 +2093,28 @@ async function logSummary(rel) {
     <div class="note">Quick stats only. Units come from each column's own header; where a column was converted to your preference, the original unit is named. Channels showing <i>not stated</i> had no unit in the log header — nothing was assumed. Use MegaLogViewer HD or VCM Scanner for real analysis.</div>`;
 }
 
+// Fill in "What changed" from the chosen .bin. It never replaces words somebody
+// typed, and a slow answer for an earlier choice is dropped.
+async function draftChanges(f) {
+  const say = t => { f.querySelector("[data-draft]").textContent = t; };
+  const file = f.file.files[0], box = f.changed, turn = f.draftTurn = (f.draftTurn || 0) + 1;
+  const mine = () => !box.value.trim() || box.value === f.draftText;
+  if (mine()) box.value = "";
+  if (!file) return say("Choose a .bin and this is drafted for you by comparing it with its base.");
+  if (!/\.bin$/i.test(file.name)) return say("Only a .bin can be compared, so describe this one yourself.");
+  say("Comparing…");
+  let r;
+  try { r = await api(`/api/draftchanges?${new URLSearchParams({ vehicle: VEHICLE, base: f.base.value })}`, { method: "POST", body: file }); }
+  catch (err) { r = { reason: err.message }; }
+  if (turn !== f.draftTurn) return;
+  if (!r.text) return say(`Nothing drafted: ${r.reason || r.error || "no answer"}.`);
+  const note = `${r.noBinFor ? `${r.noBinFor} has no .bin here, so this is against stock and includes what ${r.noBinFor} changed. ` : ""}`;
+  if (!mine()) return say(`${note}Your own text was kept. Clear it and choose the file again for a draft.`);
+  box.value = f.draftText = r.text;
+  box.rows = Math.min(18, Math.max(5, r.text.split("\n").length + 1));
+  say(`${note}Draft from ${r.base}${r.xdf ? ` through ${r.xdf}` : ""}. Read it, cut what does not matter, and make sure nothing in it surprises you.`);
+}
+
 async function uploadTune(e) {
   e.preventDefault();
   const f = e.target;
@@ -2096,7 +2125,14 @@ async function uploadTune(e) {
     const r = await api(`/api/upload?${qs}`, { method: "POST", body: file });
     const rev = r.saved.match(/(v\d{3})_/)?.[1] || "v???";
     if (attach) {
-      flash(`Attached ${file.name.split(".").pop()} to ${rev} — changelog entry for ${rev} already covers it`);
+      // the second format of a tune shares its entry: only blank lines are filled
+      let said = `its changelog entry already covers it`;
+      try {
+        const c = await api("/api/changelog", { method: "POST", body: JSON.stringify({ fill: true, vehicle: VEHICLE, rev, base: f.base.value, changed: f.changed.value, why: f.why.value }) });
+        said = !c.entry ? `but ${rev} has no changelog entry to add to` : [c.filled.length && `filled in ${c.filled.join(", ")} in its changelog entry`,
+          c.kept.length && `left ${c.kept.join(", ")} as already written`].filter(Boolean).join("; ") || said;
+      } catch (err) { said = `⚠ but its changelog entry could not be updated: ${err.message}`; }
+      flash(`Attached ${file.name.split(".").pop()} to ${rev} — ${said}`);
     } else {
       try {
         await api("/api/changelog", { method: "POST", body: JSON.stringify({

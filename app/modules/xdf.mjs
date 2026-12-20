@@ -226,46 +226,104 @@ export function readTable(buf, table) {
 }
 
 // ---------- table-level diff between two bins ----------
-export function diffTables(bufA, bufB, xdf, { limit = 200 } = {}) {
-  const changed = [], unchanged = [];
+// as many decimals as the definition asks for, or more when two different
+// stored numbers would otherwise print the same
+function pair(a, b, decimals) {
+  for (let d = Math.min(decimals, 10); d <= 10; d++) { const x = +a.toFixed(d), y = +b.toFixed(d); if (x !== y) return [x, y]; }
+  return [a, b];
+}
+
+// Every byte a definition covers, so changed bytes it does not cover are reported.
+function describedBytes(xdf, length) {
+  const seen = new Uint8Array(length);
+  const mark = (at, n) => { if (at >= 0) seen.fill(1, at, at + n); };
+  for (const { z, rows, cols } of xdf.tables) {
+    if (z?.address == null) continue;
+    const n = z.bits / 8, rowStride = z.majorStrideBytes || cols * n, colStride = z.minorStrideBytes || n;
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) mark(z.address + r * rowStride + c * colStride, n);
+  }
+  for (const t of xdf.tables) for (const ax of [t.x, t.y])
+    if (ax?.address != null && !ax.labels?.length) mark(ax.address, (ax.indexCount || (ax === t.x ? t.cols : t.rows)) * ax.bits / 8);
+  for (const c of xdf.constants) if (c.address !== null) mark(c.address, c.bits / 8);
+  return seen;
+}
+
+/**
+ * regions: the calibration segments, [{ name, start, length, skip }], where
+ * skip is the size of the checksum each one starts with. With them, changed
+ * bytes that no table or setting covers are counted in `undescribed`.
+ */
+export function diffTables(bufA, bufB, xdf, { limit = 200, regions = null } = {}) {
+  const changed = [];
+  let compared = 0;
   for (const t of xdf.tables) {
     const a = readTable(bufA, t), b = readTable(bufB, t);
     if (a.error || b.error) continue;
-    let cells = 0, maxDelta = 0, sumDelta = 0; let undefinedCells = 0;
-    const examples = [];
+    compared++;
+    const scale = makeEval(t.z.equation), decimals = t.z.decimals ?? 2;
+    let cells = 0, maxDelta = 0, sumDelta = 0, undefinedCells = 0;
+    const examples = [], deltas = [], rows = new Set(), cols = new Set();
     for (let r = 0; r < a.rows; r++) for (let c = 0; c < a.cols; c++) {
-      const va = a.values[r][c], vb = b.values[r][c];
+      // The stored numbers decide, not the rounded ones: an edit smaller than
+      // the definition's decimals is still an edit.
+      const ra = a.raws[r][c], rb = b.raws[r][c];
+      if (ra === null || rb === null) continue;
+      const va = scale(ra), vb = scale(rb);
       // An undefined cell (NaN from the scaling equation) is neither unchanged
       // nor a change — counting it would poison the average delta.
-      if (va === null || vb === null || !Number.isFinite(va) || !Number.isFinite(vb)) {
-        if ((va !== null && !Number.isFinite(va)) || (vb !== null && !Number.isFinite(vb))) undefinedCells++;
-        continue;
-      }
-      if (va === vb) continue;
-      cells++;
-      const d = vb - va;
+      if (!Number.isFinite(va) || !Number.isFinite(vb)) { undefinedCells++; continue; }
+      if (ra === rb) continue;
+      cells++; rows.add(r); cols.add(c);
+      const d = vb - va, next = scale(ra + 1);
       sumDelta += d;
       if (Math.abs(d) > Math.abs(maxDelta)) maxDelta = d;
-      if (examples.length < 5) examples.push({
-        row: r, col: c,
-        x: a.xLabels?.[c] ?? c, y: a.yLabels?.[r] ?? r,
-        from: va, to: vb, delta: +d.toFixed(4),
-      });
+      deltas.push({ from: va, to: vb, step: t.z.floating || !Number.isFinite(next) ? 0 : Math.abs(next - va) });
+      const [from, to] = pair(va, vb, decimals);
+      if (examples.length < 5) examples.push({ row: r, col: c, x: a.xLabels?.[c] ?? c, y: a.yLabels?.[r] ?? r, from, to, delta: +d.toFixed(4) });
     }
-    const rec = {
-      id: t.id, title: t.title, categories: t.categories, units: t.z?.units || "",
-      totalCells: a.rows * a.cols, changedCells: cells, undefinedCells,
-      maxDelta: +maxDelta.toFixed(4),
-      avgDelta: cells ? +(sumDelta / cells).toFixed(4) : 0,
-      examples, layoutAmbiguous: a.layoutAmbiguous,
+    if (!cells) continue;
+    // neighbors joined into stretches, so two separate edits do not read as one long one
+    const range = (set, n, labels, ax, what) => {
+      if (n < 2) return null;
+      const runs = [], name = i => labels?.[i] ?? i + 1;
+      for (const i of [...set].sort((p, q) => p - q)) { const last = runs.at(-1); if (last && last[1] === i - 1) last[1] = i; else runs.push([i, i]); }
+      return { what, axis: !!labels, units: labels ? ax?.units || "" : "", runs: runs.map(([lo, hi]) => [name(lo), name(hi)]) };
     };
-    (cells ? changed : unchanged).push(rec);
+    changed.push({
+      id: t.id, title: t.title, categories: t.categories,
+      // a one-column table often states its unit on that column instead
+      units: t.z.units || (a.cols === 1 && a.rows > 1 && t.x?.units) || "", decimals,
+      totalCells: a.rows * a.cols, changedCells: cells, undefinedCells,
+      maxDelta: +maxDelta.toFixed(4), avgDelta: +(sumDelta / cells).toFixed(4),
+      yRange: range(rows, a.rows, a.yLabels, t.y, "rows"), xRange: range(cols, a.cols, a.xLabels, t.x, "columns"),
+      examples, deltas, layoutAmbiguous: a.layoutAmbiguous,
+    });
   }
   changed.sort((x, y) => y.changedCells - x.changedCells);
+
+  const constants = [];
+  for (const c of xdf.constants) {
+    if (c.address === null) continue;
+    const ra = readCell(bufA, c.address, c.bits, c.signed, c.lsbFirst, c.floating), rb = readCell(bufB, c.address, c.bits, c.signed, c.lsbFirst, c.floating);
+    if (ra === null || rb === null || ra === rb) continue;
+    const g = makeEval(c.equation), va = g(ra), vb = g(rb), ok = Number.isFinite(va) && Number.isFinite(vb);
+    const [from, to] = ok ? pair(va, vb, 2) : [ra, rb];
+    constants.push({ title: c.title, units: ok ? c.units : "raw, the definition's formula gives no value", from, to });
+  }
+
+  let undescribed = null;
+  if (regions) {
+    const seen = describedBytes(xdf, bufA.length);
+    undescribed = regions.map(({ name, start, length, skip = 0 }) => {
+      let bytes = 0;
+      for (let i = start + skip; i < start + length; i++) if (bufA[i] !== bufB[i] && !seen[i]) bytes++;
+      return { name, bytes };
+    }).filter(u => u.bytes);
+  }
   return {
-    tablesCompared: changed.length + unchanged.length,
+    tablesCompared: compared, constantsCompared: xdf.constants.length,
     tablesChanged: changed.length,
-    changed: changed.slice(0, limit),
+    changed: changed.slice(0, limit), constants, undescribed,
     note: "Table-level differences read through the XDF. Values depend on the definition being correct for this OS — a wrong XDF produces confident nonsense. Draft readings.",
   };
 }
