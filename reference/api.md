@@ -49,6 +49,7 @@ folder. A bad value is a `400`, a missing file a `404`.
 | `GET` `/api/logcompare` | Before/after comparison of two logs (`a`, `b`), with any safety check that fired on either. Scale, stoich, delay and channel settings apply only to the log named by `own` (`a` or `b`) |
 | `GET` `/api/loggraph` | Channels against time for the log graph (`path`; optional `channels`, a comma-separated list of column numbers; optional `with`, a second log, whose matching channels come back in the first log's units) |
 | `GET` `/api/knockmap` | Knock retard from every log of one tune on one RPM × kPa map, with how long each cell was tested and which logs were left out (`vehicle`, `rev`) |
+| `GET` `/api/fuelmap` | Fueling from every log of one tune on RPM × kPa maps: wideband error in enrichment and total trim in closed loop, with the cells where the logs disagree and the logs left out (`vehicle`, `rev`) |
 | `GET` `/api/report` | A Markdown report and its file name; `kind` is `log`, `logcompare`, `vehicle`, `bincompare` or `session` |
 | `GET` `/api/scanner-file` | One VCM Scanner file, decoded against the channel dictionary (`path`) |
 | `GET` `/api/usermath-export` | A User Math entry as a VCM Scanner Math Lab file (`id`) |

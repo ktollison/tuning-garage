@@ -347,6 +347,7 @@ export function densify(input, { intervalMs = 100, holdFactor = HOLD.factor, min
   return {
     ...parsed,
     rows: out,
+    updateSec: medians,   // how often each channel really reported, lost once it is held
     resampled: { intervalMs, holdFactor, fromRows: input.rows.length, toRows: out.length,
                  durationSec: +(tMax - t0).toFixed(2), outOfOrderRows: backward,
                  sessions: time.segments, corruptTimestamps: time.droppedRows,
@@ -765,6 +766,33 @@ export const DEFAULT_FILTERS = {
   excludePe: true,
 };
 
+// The PCM can stop correcting while its status still reads closed loop, as on
+// deceleration, and every trim then sits at exactly 0. Averaged in, those rows
+// make a wrong table look right. A trim crossing zero only touches it, so a zero
+// counts once held this long, and for this many of the channel's own readings.
+export const TRIM_IDLE = { minSec: 0.5, updates: 2 };
+function idleTrimRows(parsed, ch) {
+  const idle = new Set(), stft = ch.stft === undefined ? [] : [].concat(ch.stft);
+  // long-term trim alone can rest at 0 for minutes and be right
+  if (!stft.length || ch.time === undefined) return idle;
+  const all = stft.concat(ch.ltft === undefined ? [] : ch.ltft);
+  const every = parsed.updateSec || updateIntervals(parsed, ch.time);
+  const need = Math.max(TRIM_IDLE.minSec, TRIM_IDLE.updates * Math.max(...stft.map(i => every[i] || 0))) - 1e-6;
+  let run = [];
+  const close = () => {
+    if (run.length > 1 && num(run.at(-1), ch.time) - num(run[0], ch.time) >= need) for (const r of run) idle.add(r);
+    run = [];
+  };
+  for (const row of parsed.rows) {
+    const vals = all.map(i => num(row, i)).filter(v => v !== null), t = num(row, ch.time);
+    if (t === null || !vals.length || vals.some(v => v !== 0)) { close(); continue; }
+    if (run.length && !(t >= num(run.at(-1), ch.time))) close();   // a new session
+    run.push(row);
+  }
+  close();
+  return idle;
+}
+
 export function filterRows(parsed, ch, opts = {}, channelUnits = {}, scales = null) {
   const f = { ...DEFAULT_FILTERS, ...opts };
   const kept = [];
@@ -777,13 +805,13 @@ export function filterRows(parsed, ch, opts = {}, channelUnits = {}, scales = nu
   // loopUnknown: the status channel is logged but has no reading on this row
   // (expired, or a value that is not a fuel system state) — not "open loop".
   const rejected = { noData: 0, cold: 0, openLoop: 0, loopUnknown: 0, powerEnrich: 0, transient: 0,
-                     notRunning: 0, incompleteTrim: 0, noTrimData: 0 };
+                     notRunning: 0, incompleteTrim: 0, noTrimData: 0, notCorrecting: 0 };
   const hasL = ch.ltft !== undefined && (!Array.isArray(ch.ltft) || ch.ltft.length > 0);
   const hasS = ch.stft !== undefined && (!Array.isArray(ch.stft) || ch.stft.length > 0);
   const keyRoles = ["rpm", "tps", "mafHz", "ect", "map"].map(r => ch[r]).filter(i => i !== undefined)
     .concat(hasL ? [].concat(ch.ltft) : [], hasS ? [].concat(ch.stft) : []);
   const windowSec = (f.transientWindowMs ?? 300) / 1000;
-  const loop = makeLoopReader(parsed, ch);
+  const loop = makeLoopReader(parsed, ch), idle = idleTrimRows(parsed, ch);
 
   // Convert the threshold into whatever unit the log actually reports, rather
   // than converting every sample. If the log doesn't state a temperature unit
@@ -863,9 +891,12 @@ export function filterRows(parsed, ch, opts = {}, channelUnits = {}, scales = nu
     const ltft = avgOf(row, ch.ltft), stft = avgOf(row, ch.stft);
     if (ltft === null && stft === null) { rejected.noTrimData++; continue; }
     if (hasL && hasS && (ltft === null) !== (stft === null)) { rejected.incompleteTrim++; continue; }
+    if (idle.has(row)) { rejected.notCorrecting++; continue; }
 
     kept.push({ row, ltft: ltft ?? 0, stft: stft ?? 0, total: (ltft ?? 0) + (stft ?? 0) });
   }
+  if (rejected.notCorrecting && !kept.length)
+    warnings.push(`Every usable trim in this log sat at exactly 0 %, so the PCM was not correcting the fuel, or the channel was not reporting. That does not mean the tables are right.`);
   return { kept, rejected, filters: f, totalRows: parsed.rows.length, ectThreshold, warnings,
            peProxy: peProxy ? { column: peProxy.column, scale: peProxy.scale, basis: peProxy.basis } : null };
 }
@@ -915,7 +946,7 @@ export function loadToKpa(channelUnits, role = "map") {
 
 // ---------- 2D heat map: average value over an X/Y grid ----------
 // yScale converts the Y value before binning (see loadToKpa).
-export function heatmap(kept, ch, xRole, yRole, xBin, yBin, minSamples = 5, yScale = null) {
+export function heatmap(kept, ch, xRole, yRole, xBin, yBin, minSamples = 5, yScale = null, secOf = null) {
   const xi = ch[xRole], yi = ch[yRole];
   if (xi === undefined || yi === undefined) return { error: `need both ${xRole} and ${yRole} in the log` };
   const cells = new Map();
@@ -926,11 +957,11 @@ export function heatmap(kept, ch, xRole, yRole, xBin, yBin, minSamples = 5, ySca
     if (yScale) y = yScale(y);
     const xk = Math.floor(x / xBin) * xBin, yk = Math.floor(y / yBin) * yBin;
     const key = `${xk}|${yk}`;
-    if (!cells.has(key)) cells.set(key, { x: xk, y: yk, n: 0, sum: 0 });
+    if (!cells.has(key)) cells.set(key, { x: xk, y: yk, n: 0, sec: 0, sum: 0 });
     const c = cells.get(key);
-    c.n++; c.sum += k.total;
+    c.n++; c.sum += k.total; c.sec += secOf?.get(k.row) ?? 0;
   }
-  const list = [...cells.values()].map(c => ({ x: c.x, y: c.y, n: c.n, avg: +(c.sum / c.n).toFixed(2), enoughData: c.n >= minSamples }));
+  const list = [...cells.values()].map(c => ({ x: c.x, y: c.y, n: c.n, ...(secOf ? { sec: +c.sec.toFixed(2) } : {}), avg: +(c.sum / c.n).toFixed(2), enoughData: c.n >= minSamples }));
   return {
     xRole, yRole, xBin, yBin, minSamples, cells: list,
     xs: [...new Set(list.map(c => c.x))].sort((a, b) => a - b),
@@ -1283,6 +1314,8 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
   const wotTps = opts.wotTps ?? LEAN_DEFAULTS.wotTps;                 // % throttle counted as WOT
 
   const wotByRpm = new Map();
+  // enrichment by RPM and manifold pressure, for the map of a whole tune
+  const toKpa = ch.map === undefined ? null : loadToKpa(channelUnits, "map"), secOf = toKpa && secondsByRow(parsed, ch), wotCells = new Map();
   let wotSamples = 0, wotCompared = 0, leanWotSamples = 0, worstWot = null;
   const leanRuns = [];
   const clPairs = [];
@@ -1329,7 +1362,14 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
       if (cmd !== null) { b.pairN++; b.pairWb += wb; b.pairCmd += cmd; wotCompared++; }
       if (b.leanest === null || wb > b.leanest) b.leanest = wb;
       wotSamples++;
-      if (wb > leanLimit || (cmd !== null && wb > cmd * (1 + leanMargin / 100))) {
+      const isLean = wb > leanLimit || (cmd !== null && wb > cmd * (1 + leanMargin / 100));
+      const kpa = toKpa && cmd !== null && num(row, ch.map) !== null ? toKpa(num(row, ch.map)) : null;
+      if (kpa !== null) {
+        const y = Math.floor(kpa / 10) * 10, k = `${key}|${y}`, c = wotCells.get(k) || { x: key, y, n: 0, sec: 0, wb: 0, cmd: 0, lean: 0, leanest: 0 };
+        c.n++; c.sec += secOf.get(row) ?? 0; c.wb += wb; c.cmd += cmd; c.lean += isLean ? 1 : 0; c.leanest = Math.max(c.leanest, wb);
+        wotCells.set(k, c);
+      }
+      if (isLean) {
         leanWotSamples++;
         const hz = num(row, ch.mafHz);
         if (hz !== null) leanMafHz.push(hz);
@@ -1392,6 +1432,7 @@ export function analyzeWideband(parsed, ch, channelUnits, opts = {}) {
     wotSamples, wotCompared, leanWotSamples,
     pcmStoichMissing: cmdScale?.scale === "afr" && !stoichs.pcm,
     worstWot,
+    map: toKpa ? [...wotCells.values()].map(c => ({ x: c.x, y: c.y, n: c.n, sec: +c.sec.toFixed(2), lean: c.lean, leanest: +c.leanest.toFixed(3), errorPct: +((c.wb / c.cmd - 1) * 100).toFixed(1) })) : null,
     leanRuns,
     leanMafHz,
     sensorInvalid: wbReader.stats,
@@ -1428,6 +1469,12 @@ function rowSeconds(parsed, ti) {
     else if (i + 1 < parsed.rows.length) return 0;      // a restarted or broken clock
     return prev;
   });
+}
+
+// The same, looked up by the row itself, for passes that keep only some rows.
+function secondsByRow(parsed, ch) {
+  const s = rowSeconds(parsed, ch.time ?? parsed.timeIdx);
+  return new Map(parsed.rows.map((r, i) => [r, s ? s[i] : 0]));
 }
 
 export function analyzeSpark(parsed, ch, channelUnits, opts = {}) {
@@ -2433,7 +2480,7 @@ export function analyze(text, rawOpts = {}) {
     heat: {
       ...heatmap(filtered.kept, ch, "rpm", yRole, 500,
                  yRole === "map" && !loadToKpa(channelUnits, "map") ? 2 : 10, 5,
-                 yRole === "map" ? loadToKpa(channelUnits, "map") : null),
+                 yRole === "map" ? loadToKpa(channelUnits, "map") : null, secondsByRow(parsed, ch)),
       xUnit: channelUnits.rpm?.unit ?? "RPM",
       yUnit: yRole === "map" && loadToKpa(channelUnits, "map") ? "kPa" : (channelUnits[yRole]?.unit ?? null),
       valueUnit: "%",

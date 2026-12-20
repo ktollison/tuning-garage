@@ -1159,12 +1159,12 @@ function datalogs() {
     <div id="logsum"></div>
   </div>
 
-  ${logTunes(v).length ? `<div class="card"><h2>Knock by tune</h2>
-    ${learn("knockMap")}
-    <div class="actions" style="margin-top:8px"><label for="knockRev" style="margin:0">Tune</label>
-      <select id="knockRev" style="width:auto" onchange="$('#knockmap').innerHTML=''">${logTunes(v).map(r => `<option value="${r}">${r}${r === "v000" ? " (stock)" : ""}</option>`).join("")}</select>
-      <button class="btn" onclick="knockShow()">Show the map</button></div>
-    <div id="knockmap"></div></div>` : ""}
+  ${logTunes(v).length ? `<div class="card"><h2>One tune, all its logs</h2>
+    <div class="actions"><label for="tuneRev" style="margin:0">Tune</label>
+      <select id="tuneRev" style="width:auto" onchange="tuneMapClear()">${logTunes(v).map(r => `<option value="${r}">${r}${r === "v000" ? " (stock)" : ""}</option>`).join("")}</select>
+      <button class="btn" onclick="tuneMap('knock')">Knock map</button>
+      <button class="btn" onclick="tuneMap('fuel')">Fueling map</button></div>
+    <div id="tunemap"></div></div>` : ""}
 
   ${importForm()}
 
@@ -1735,24 +1735,29 @@ function knockGrid(map, tip) {
 
 // Every log of one tune on one map (app/modules/knockmap.mjs).
 const logTunes = v => [...new Set(v.datalogs.map(f => /\.csv$/i.test(f.name) && f.name.match(/_(v\d{3})_/)?.[1]).filter(Boolean))].sort().reverse();
-async function knockShow() {
-  const el = $("#knockmap"), rev = $("#knockRev").value, vehicle = VEHICLE;
+async function tuneMap(kind) {
+  const el = $("#tunemap"), rev = $("#tuneRev").value, vehicle = VEHICLE, ask = el.dataset.ask = String(Date.now() + Math.random());
   el.innerHTML = `<div class="note" role="status">Reading every ${esc(rev)} log. Large ones take a few seconds each, the first time.</div>`;
   let d;
-  try { d = await api(`/api/knockmap?${new URLSearchParams({ vehicle, rev })}`); } catch (e) { d = { error: e.message }; }
-  // the tune may have been changed, or the page left, while the logs were read
-  if (!el.isConnected || $("#knockRev").value !== rev) return;
-  el.innerHTML = d.error ? `<div class="empty">${esc(d.error)}</div>` : knockMapHtml(d, `vehicles/${vehicle}/datalogs/`);
+  try { d = await api(`/api/${kind === "fuel" ? "fuelmap" : "knockmap"}?${new URLSearchParams({ vehicle, rev })}`); } catch (e) { d = { error: e.message }; }
+  // another map or tune may have been picked, or the page left, meanwhile
+  if (!el.isConnected || el.dataset.ask !== ask) return;
+  el.innerHTML = d.error ? `<div class="empty">${esc(d.error)}</div>` : (kind === "fuel" ? fuelMapHtml : knockMapHtml)(d, `vehicles/${vehicle}/datalogs/`);
 }
+function tuneMapClear() { const el = $("#tunemap"); el.dataset.ask = ""; el.innerHTML = ""; }
+const logCount = n => `${n} log${n === 1 ? "" : "s"}`;
+const logLink = (dir, f) => `<a href="#" onclick="tuneLogOpen(${jsq(dir + f)});return false">${esc(f)}</a>`;
+const leftOut = list => list.length ? `<div class="note" style="color:var(--warn)">⚠ Not on this map, so it says nothing about them:<ul>${list.map(l => `<li>${esc(l.file)}: ${esc(l.why)}</li>`).join("")}</ul></div>` : "";
+const signed = (v, u = "") => (v == null ? "—" : `${v > 0 ? "+" : ""}${v}${u}`);
+
 // the analysis opens at the top of the page, out of sight from here
-function knockOpen(rel) { $("#logsum").scrollIntoView({ block: "start" }); return logAnalysis(rel); }
+function tuneLogOpen(rel) { $("#logsum").scrollIntoView({ block: "start" }); return logAnalysis(rel); }
 function knockMapHtml(d, dir) {
-  const logs = n => `${n} log${n === 1 ? "" : "s"}`;
-  const open = f => `<a href="#" onclick="knockOpen(${jsq(dir + f)});return false">${esc(f)}</a>`;
-  const left = d.left.length ? `<div class="note" style="color:var(--warn)">⚠ Not on this map, so it says nothing about them:<ul>${d.left.map(l => `<li>${esc(l.file)}: ${esc(l.why)}</li>`).join("")}</ul></div>` : "";
-  if (!d.map) return `<div class="empty">None of these logs can show knock.</div>${left}`;
+  const logs = logCount, open = f => logLink(dir, f), left = leftOut(d.left), head = `<h3>Knock by tune</h3>${learn("knockMap")}`;
+  if (!d.map) return `${head}<div class="empty">None of these logs can show knock.</div>${left}`;
   return `
-    <h3>${esc(d.rev)}: ${d.knocked.length ? `knock in ${d.knocked.length} of ${d.coverage.cells} cells` : "no knock retard recorded"}, from ${logs(d.used.length)}</h3>
+    ${head}
+    <p><b>${esc(d.rev)}: ${d.knocked.length ? `knock in ${d.knocked.length} of ${d.coverage.cells} cells` : "no knock retard recorded"}, from ${logs(d.used.length)}</b></p>
     ${left}
     ${knockGrid(d.map, c => `${c.x}–${c.x + d.rpmBin} RPM, ${c.y}–${c.y + d.loadBin} kPa: ${c.max ? `up to ${c.max}° retard, in ${c.knockedIn.length} of ${logs(c.reached)}` : c.thin ? "not enough to call clean" : `clean in ${logs(c.reached)}`}, ${c.sec} s`)}
     <div class="note">Highest knock retard in degrees, by RPM (across) and manifold pressure in kPa (up). ${esc(d.coverage.text)}</div>
@@ -1762,6 +1767,39 @@ function knockMapHtml(d, dir) {
         <td>${c.knockedIn.map(k => open(k.file)).join("<br>")}${c.heat ? `<div class="note">Likely heat: check the IAT spark-retard table first</div>` : ""}${c.light ? `<div class="note">Light throttle: possibly false knock</div>` : ""}</td></tr>`).join("")}</table></div>` : ""}
     <details><summary>Logs used</summary><div style="overflow-x:auto"><table><tr><th>Log</th><th>Knock readings (s)</th><th>Events</th><th>Worst</th></tr>
       ${d.used.map(l => `<tr><td>${open(l.file)}${l.note ? `<div class="note" style="color:var(--warn)">⚠ Knock retard ${esc(l.note)}</div>` : ""}</td><td class="num">${l.sec}</td><td class="num">${l.events}</td><td class="num">${l.worst ? l.worst + "°" : "none"}</td></tr>`).join("")}</table></div></details>`;
+}
+
+// Trims and wideband error from every log of one tune (app/modules/fuelmap.mjs).
+function fuelGrid(map, mark, tip) {
+  const max = Math.max(...map.cells.map(c => Math.abs(c.value ?? 0)), 10);
+  return gridSvg(map, c => mark(c) ? (mark(c) === "?" ? "transparent" : "var(--grid)") : trimColor(c.value, max), c => mark(c) || (c.value > 0 ? "+" : "") + c.value.toFixed(1), () => true, tip,
+    c => mark(c) ? (mark(c) === "≠" ? "var(--warn)" : "") : Math.abs(c.value) / max > 0.8 ? "#fff" : "var(--ink)");
+}
+function fuelMapHtml(d, dir) {
+  const t = d.trims, e = d.enrichment, cell = c => `${c.x}–${c.x + d.rpmBin} RPM, ${c.y}–${c.y + d.loadBin} kPa`, scroll = x => `<div style="overflow-x:auto">${x}</div>`;
+  const range = c => `<td class="num">${c.x}–${c.x + d.rpmBin}</td><td class="num">${c.y}–${c.y + d.loadBin}</td>`;
+  const usedBy = list => `<div class="note">From ${list.map(l => `${logLink(dir, l.file)} (${l.sec} s)`).join(", ")}.</div>`;
+  const thin = t.map ? t.map.cells.filter(c => c.thin).length : 0, differing = t.map ? t.map.cells.filter(c => c.differ).sort((a, b) => b.spread - a.spread) : [];
+  return `<h3>Fueling by tune</h3>${learn("fuelMap")}
+    <h3>${esc(d.rev)} under load: wideband against commanded (%)</h3>
+    ${e.map ? `${e.lean.length ? `<div style="color:#d03b3b"><b>⚠ Lean readings in ${e.lean.length} of ${e.map.cells.length} cells.</b></div>` : `<div class="note">No lean readings in ${e.map.cells.length} cells.</div>`}
+      ${e.used.flatMap(l => l.notes.map(n => `<div class="note" style="color:var(--warn)">⚠ ${esc(l.file)}: ${esc(n)}</div>`)).join("")}
+      ${fuelGrid(e.map, c => (c.thin ? "?" : ""), c => `${cell(c)}: ${signed(c.value, " %")} against commanded in the leanest log; ${c.lean} of ${c.n} samples lean, ${c.sec} s`)}
+      <div class="note">Plus is leaner than commanded, by RPM (across) and manifold pressure in kPa (up). Each cell shows its leanest log.</div>
+      ${usedBy(e.used)}
+      ${e.lean.length ? `<details><summary>Cells with lean readings, leanest first</summary>${scroll(`<table><tr><th>RPM</th><th>Load (kPa)</th><th>Error</th><th>Lean samples</th><th>Leanest</th><th>Time (s)</th><th>Log</th></tr>
+        ${e.lean.map(c => `<tr>${range(c)}<td class="num"><b>${signed(c.value, " %")}</b></td><td class="num">${c.lean} of ${c.n}</td><td class="num">λ ${lam(c.leanest)}</td><td class="num">${c.sec}</td><td>${logLink(dir, c.file)}</td></tr>`).join("")}</table>`)}</details>` : ""}`
+      : `<div class="empty">No log of this tune shows the mixture under load, so nothing here says whether it is safe there.</div>`}
+    ${leftOut(e.left)}
+    <h3 style="margin-top:18px">${esc(d.rev)} in closed loop: total fuel trim (%)</h3>
+    ${t.map ? `${t.differ ? `<div class="note" style="color:var(--warn)">⚠ The logs differ by more than ${d.agreePts} points in ${t.differ} of the ${t.shared} cells more than one of them tested, marked “≠”.${t.gap ? ` ${esc(t.gap.leaner)} typically reads ${t.gap.points} points leaner than ${esc(t.gap.richer)}. Find out what changed between them before correcting a table.` : ""}</div>` : ""}
+      ${fuelGrid(t.map, c => (c.thin || c.value === null ? "?" : c.differ ? "≠" : ""), c => `${cell(c)}: ${c.differ ? "the logs differ. " : ""}${c.logs.map(l => `${l.file} ${signed(l.avg, " %")} over ${l.sec} s`).join("; ")}`)}
+      <div class="note">Plus means the PCM added fuel, so the tables are lean there.${thin ? ` ${thin} of the ${t.map.cells.length} cells reached had under ${d.minSec} s of readings and show “?”.` : ""}</div>
+      ${usedBy(t.used)}
+      ${differing.length ? `<details><summary>Cells where the logs differ, furthest apart first</summary>${scroll(`<table><tr><th>RPM</th><th>Load (kPa)</th><th>Apart</th><th>Each log</th></tr>
+        ${differing.map(c => `<tr>${range(c)}<td class="num"><b>${c.spread}</b></td><td>${c.logs.map(l => `${signed(l.avg, " %")} over ${l.sec} s: ${logLink(dir, l.file)}`).join("<br>")}</td></tr>`).join("")}</table>`)}</details>` : ""}`
+      : `<div class="empty">None of these logs has usable trims.</div>`}
+    ${leftOut(t.left)}`;
 }
 
 function sparkHtml(s) {

@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.55.0**.*
+*Last checked against **v0.56.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -281,6 +281,12 @@ the PCM is adding fuel, so the MAF table reads low there and that cell should go
 up by that percentage. Bins with too few samples are greyed out and excluded
 from the suggestion.
 
+Rows where every trim is held at exactly 0 for 0.5 s or more are left out. The PCM
+has stopped correcting there, usually on deceleration, and averaging them in would
+pull the result toward 0 and hide part of a lean or rich error. A trim that only
+swings through 0 is kept. If a log has nothing else, the app says so: trims that
+never move do not mean the tables are right.
+
 **Then pulls, knock and wideband** — and if any of them has something to say, it
 outranks the trims above it:
 
@@ -376,13 +382,23 @@ is a cell you can go and look at.
   those trims describe the MAF table anyway. Log a WOT pull, or a session with
   the MAF disabled, to get numbers here.
 
-**Knock by tune**, on the Datalogs tab, puts every log of one revision on one
-RPM × kPa map. A number is the highest knock retard seen there in any log. A dot
+**One tune, all its logs**, on the Datalogs tab, has two maps of RPM × kPa.
+
+**Knock by tune** puts the knock from every log of one revision on one map. A number is the highest knock retard seen there in any log. A dot
 is clean, meaning 1 s or more there without knock. A “?” is less than that, so it
 is untested, not clean, and a blank was never reached. The line below the map says
 how long you have spent at 80 kPa and above, where knock is likeliest. Logs that
 cannot be added in, such as one with no knock channel, are named with the reason.
 The knock map of a single log marks its “?” cells the same way.
+
+**Fueling by tune** does the same for the mixture, and plus is lean on both of its
+maps. Under load it shows the wideband against commanded, and each cell shows its
+leanest log: anything more than 3 % leaner than commanded counts, however brief.
+In closed loop it shows the trims, averaged over the logs that agree. Where they
+differ by more than 5 points the cell shows “≠”, because an average would fit none
+of them; find out what changed before you correct a table. A “?” is under 1 s of
+readings. Every log is read with automatic settings, so a scale or stoich you set
+by hand for one log is not used here.
 
 Four more tools sit on the same page:
 

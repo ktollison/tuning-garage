@@ -168,6 +168,11 @@ try {
     put(d + names[1], log(6));
     t((await ask({ vehicle: "test-car", rev: "v003" })).knocked[0].max === 6, "a changed log is read again");
     t((await ask({ vehicle: "nope", rev: "v003" })).status === 404 && (await ask({ vehicle: "test-car", rev: "../x" })).status === 400 && (await ask({ vehicle: "test-car" })).status === 400, "an unknown vehicle or a crafted tune is refused");
+    const fuel = async q => { const r = await fetch(`${base}/api/fuelmap?${new URLSearchParams(q)}`); return { status: r.status, ...(await r.json()) }; };
+    const f = await fuel({ vehicle: "test-car", rev: "v003" });
+    t(f.trims?.used.length === 2 && f.trims.map.cells[0].value === 2 && f.trims.left[0].file === names[3], `the fueling map reads the same logs (${f.trims?.used.length}, trim ${f.trims?.map?.cells[0].value} %)`);
+    t(f.enrichment.map === null && f.enrichment.left.length === 3, "and says so when none has a wideband");
+    t((await fuel({ vehicle: "nope", rev: "v003" })).status === 404 && (await fuel({ vehicle: "test-car", rev: "../x" })).status === 400, "with the same refusals");
     for (const n of names) fs.rmSync(path.join(REPO, d + n));
   }
 

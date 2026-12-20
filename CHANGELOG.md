@@ -10,6 +10,30 @@ the public project.
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-19
+
+One fueling map for every log of a tune, and trim averages that no longer count
+rows where the PCM had stopped correcting.
+
+### Added
+
+- **Fueling by tune**: every log of one revision on two RPM × kPa maps, the wideband
+  against commanded under load and the trims in closed loop. Under load each cell
+  shows its leanest log. Where the logs' trims differ by more than 5 points the cell
+  says so instead of averaging them, and the page names the two logs furthest apart.
+
+### Changed
+
+- Knock by tune and Fueling by tune share one card, **One tune, all its logs**.
+
+### Fixed
+
+- **Trim averages and suggested MAF changes no longer count rows where the PCM had
+  stopped correcting.** On deceleration every trim can sit at exactly 0 while the
+  status still reads closed loop, which pulled averages toward 0 and could hide part
+  of a lean or rich error. Re-check any MAF change worked out with an earlier
+  version. The rows are counted under "Left out".
+
 ## [0.55.0] - 2026-12-19
 
 One knock map for every log of a tune, and knock maps that tell “clean” from
@@ -790,7 +814,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.55.0...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.56.0...HEAD
+[0.56.0]: https://github.com/ktollison/tuning-garage/compare/v0.55.0...v0.56.0
 [0.55.0]: https://github.com/ktollison/tuning-garage/compare/v0.54.0...v0.55.0
 [0.54.0]: https://github.com/ktollison/tuning-garage/compare/v0.53.0...v0.54.0
 [0.53.0]: https://github.com/ktollison/tuning-garage/compare/v0.52.0...v0.53.0

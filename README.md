@@ -95,7 +95,7 @@ The app applies these names for you when you upload through it.
 | **Garage** | Every vehicle, its baseline status and what is flashed. Add a vehicle here |
 | **Overview** | The selected vehicle: what is in the car vs newest on disk, milestones, profile |
 | **Tunes** | Stock baseline, revisions, bin analysis, bin compare, checklist-gated "mark as flashed" |
-| **Datalogs** | Upload logs one or many at a time, each filed by date and tune; knock from every log of a tune on one map; safety checks for a lean engine; trim, wideband, knock, VE and airflow analysis; wide-open pull report with injector duty cycle; event timeline; log graph with a second log laid over it; math channels; before/after compare; share a log with the project |
+| **Datalogs** | Upload logs one or many at a time, each filed by date and tune; knock and fueling from every log of a tune on one map; safety checks for a lean engine; trim, wideband, knock, VE and airflow analysis; wide-open pull report with injector duty cycle; event timeline; log graph with a second log laid over it; math channels; before/after compare; share a log with the project |
 | **Sessions** | Write and read session notes |
 | **Progression** | The learning tracker |
 | **User Math** | Your formula library, with VCM Scanner Math Lab import and export |
@@ -125,6 +125,7 @@ that does arithmetic lives in `app/modules/`, one concern per file:
 | `expr.mjs` | The arithmetic compiler behind XDF scaling and math channels |
 | `loganalysis.mjs` | Datalog parsing and every analysis: safety checks, trims, wideband, knock, wide-open pulls, VE, timeline |
 | `logimport.mjs` | The date, tune and name proposed for each log in an upload, and what is too uncertain to propose |
+| `fuelmap.mjs` | Trims and wideband error from every log of one tune on two maps, and where the logs disagree |
 | `knockmap.mjs` | Knock from every log of one tune on one map, and how much of it was really tested |
 | `loggraph.mjs` | What the log graph draws, and which channels of two logs may be laid over each other |
 | `report.mjs` | Markdown reports |

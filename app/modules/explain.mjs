@@ -13,8 +13,9 @@
 //   next  what to do about it
 
 import { SAFETY_CHECKS, SAFETY, PULL, KNOCK, LEAN_DEFAULTS, SETUP_CHECK, WIDEBAND_VALID, WIDEBAND_DELAY, WIDEBAND_DEFAULT_STOICH,
-  PCM_SILENCE, RESTART, HOLD, ROLE_NAMES, MIN_SAMPLES, SETTING_LIMITS } from "./loganalysis.mjs";
+  PCM_SILENCE, RESTART, HOLD, ROLE_NAMES, MIN_SAMPLES, SETTING_LIMITS, TRIM_IDLE } from "./loganalysis.mjs";
 import { GRAPH } from "./loggraph.mjs";
+import { FUELING } from "./fuelmap.mjs";
 
 export { SAFETY_CHECKS, ROLE_NAMES };
 
@@ -107,6 +108,19 @@ export const EXPLAIN = {
     ],
     next: "Open the log that knocked. Then plan the next drive to fill in the “?” cells, adding load a little at a time.",
   },
+  fuelMap: {
+    pageOnly: true,        // several logs at once; each log's own report carries its fueling
+    title: "Fueling by tune",
+    line: "Two maps from every log of one tune: the wideband against commanded under load, and the trims in closed loop. Plus is lean on both.",
+    read: [
+      `Under load, each cell shows its leanest log, because one lean pull can hurt an engine. Lean means more than ${LEAN_DEFAULTS.marginPct} % leaner than commanded, or leaner than λ ${LEAN_DEFAULTS.limitLambda.toFixed(2)}, and shows however brief it was.`,
+      "Trims are averaged over the logs that agree. Plus means the PCM had to add fuel there, minus that it took fuel out.",
+      `“≠” means the logs differ by more than ${FUELING.agreePts} points, so an average would fit none of them. Weather, fuel, a repair or a different tune file can all do it.`,
+      `“?” is under ${FUELING.minSec} s of readings, and a blank has no usable readings.`,
+      "The wideband is not mapped in closed loop. The trims hold the mixture on target there, however wrong the tables are.",
+    ],
+    next: "Fix anything lean under load first. Settle the “≠” cells before changing a table by the trims.",
+  },
   wideband: {
     title: "Wideband",
     line: "Trims stop working in open loop and at wide-open throttle. There, only a wideband can say whether the engine got the mixture the PCM asked for.",
@@ -197,6 +211,7 @@ export const REJECTS = {
   transient: ["Throttle or RPM moving", "fuel and air have not settled"],
   incompleteTrim: ["Only one trim channel live", "a total needs both"],
   noTrimData: ["No trim data in row", "nothing to average"],
+  notCorrecting: ["Trims held at exactly 0", "the PCM had stopped correcting, usually on deceleration; not the same as being on target"],
 };
 
 // Terms a report may use. `find` decides whether a report needs the entry.
@@ -229,6 +244,8 @@ const title = id => `**${SAFETY_CHECKS.find(c => c.id === id).title}**`;
 export const DOC_FACTS = [
   { near: "**Wide-open pulls.** A pull is", says: [`${PULL.minTps} %`, `${PULL.minSec} s`, `${PULL.minRise} RPM`] },
   { near: "**Knock by tune**", says: [`${KNOCK.minSec} s`, `${KNOCK.loadKpa} kPa`] },
+  { near: "**Fueling by tune**", says: [`${FUELING.agreePts} points`, `${FUELING.minSec} s`, `${LEAN_DEFAULTS.marginPct} %`] },
+  { near: "Rows where every trim is held at exactly 0", says: [`${TRIM_IDLE.minSec} s`] },
   { near: "**Log graph.**", says: [`${HOLD.factor} of its usual intervals`, `${HOLD.minSec} s`, `${GRAPH.maxChannels} channels`] },
   { near: "**Injector duty cycle** is the share", says: ["÷ 1200", `${PULL.dutyWarnPct} %`] },
   { near: "Lean is judged against **what the PCM commanded**", says: [`${LEAN_DEFAULTS.marginPct}%`, `λ ${LEAN_DEFAULTS.limitLambda.toFixed(1)}`, `${LEAN_DEFAULTS.wotTps}%`] },
