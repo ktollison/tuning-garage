@@ -9,7 +9,7 @@ Logger**. Source: **github.com/joukoy/UniversalPatcher**; site: universalpatcher
 | Capability | Notes |
 |---|---|
 | Checksum verify + autofix | "Almost any GM binary"; extra checksums on newer controllers autofixed (v22.11+); checksums re-fixed on every save |
-| CVN stock check | Detects whether a bin is stock via CVN database |
+| CVN stock check | Detects whether a bin is stock via CVN database. The app's Factory check uses its P01/P59 lists |
 | Bin identification | Autodetect module identifies PCM/OS from the file |
 | Segment extract / swap | The original feature — move OS/cal segments between compatible bins |
 | Patch create / apply | Diff two bins into a distributable patch; apply patches to other bins |

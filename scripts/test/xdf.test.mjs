@@ -1,7 +1,7 @@
 // Fixture: a hand-built XDF + two bins with values chosen so every result is
 // predictable by hand. Verifies parsing, scaling math, endianness, signedness,
 // axis reads, and the table-level diff.
-import { parseXdf, readTable, diffTables, makeEval } from "../../app/modules/xdf.mjs";
+import { parseXdf, readTable, diffTables, makeEval, cellOffset } from "../../app/modules/xdf.mjs";
 
 const t = (cond, msg) => { console.log((cond ? "✓ " : "✗ ") + msg); if (!cond) process.exitCode = 1; };
 
@@ -134,4 +134,31 @@ console.log("— floating-point cells are decoded as floats —");
   t(readTable(b, tbl(0, 32, false)).values[0][0] === 1.5, "32-bit big-endian float reads 1.5, not 1069547520");
   t(readTable(b, tbl(4, 32, true)).values[0][0] === -2.25, "32-bit little-endian float reads -2.25");
   t(readTable(b, tbl(8, 64, false)).values[0][0] === 3.125, "64-bit float reads 3.125");
+}
+
+console.log("— tables stored by column, and strides, as TunerPro reads them —");
+{
+  // the numbers 1..12 in file order, as a 4-row by 3-column table
+  const make = attrs => parseXdf(`<XDFFORMAT><XDFTABLE uniqueid="0x1"><title>T</title>
+    <XDFAXIS id="x"><indexcount>3</indexcount><LABEL index="0" value="1-2" /><LABEL index="1" value="2-3" /><LABEL index="2" value="3-4" /></XDFAXIS>
+    <XDFAXIS id="y"><indexcount>4</indexcount><LABEL index="0" value="0" /><LABEL index="1" value="25" /><LABEL index="2" value="50" /><LABEL index="3" value="75" /></XDFAXIS>
+    <XDFAXIS id="z"><EMBEDDEDDATA mmedaddress="0x10" mmedelementsizebits="8" mmedrowcount="4" mmedcolcount="3" ${attrs} /><decimalpl>0</decimalpl><MATH equation="X"><VAR id="X" /></MATH></XDFAXIS>
+    </XDFTABLE></XDFFORMAT>`);
+  const b = Buffer.alloc(0x60); for (let i = 0; i < 0x40; i++) b[0x10 + i] = i + 1;
+  const read = attrs => { const x = make(attrs); return JSON.stringify(readTable(b, x.tables[0]).values); };
+  t(read("") === "[[1,2,3],[4,5,6],[7,8,9],[10,11,12]]", "no flag: one row after another");
+  t(read('mmedtypeflags="0x04"') === "[[1,5,9],[2,6,10],[3,7,11],[4,8,12]]", "flag 0x04: one column after another");
+  t(read('mmedmajorstridebits="16"') === "[[1,3,5],[6,8,10],[11,13,15],[16,18,20]]", "a major stride steps between the cells of a row");
+  t(read('mmedminorstridebits="32"') === "[[1,2,3],[7,8,9],[13,14,15],[19,20,21]]", "a minor stride leaves a gap after each row");
+  t(read('mmedmajorstridebits="-8"') === "[[3,2,1],[6,5,4],[9,8,7],[12,11,10]]", "a negative major stride reverses each row");
+  t(read('mmedminorstridebits="-8"').startsWith("[["), "a negative minor stride does not throw");
+  t(cellOffset({ bits: 16, minorStrideBytes: 2 }, 4, 3, 1, 0) === 6, "a minor stride of one cell means packed");
+  const c = Buffer.from(b); c[0x10 + 5] = 99;
+  const d = diffTables(b, c, make('mmedtypeflags="0x04"'), { regions: [{ name: "Cal", start: 0, length: 0x60 }] }), e = d.changed[0]?.examples[0];
+  t(e?.y === "25" && e.x === "2-3" && e.from === 6 && e.to === 99, `a change is named at the cell TunerPro shows it in (${e?.y} × ${e?.x})`);
+  t(!d.undescribed.length, "and every cell still counts as covered");
+  const spaced = Buffer.from(b); spaced[0x11] = 77;
+  t(diffTables(b, spaced, make('mmedmajorstridebits="16"'), { regions: [{ name: "Cal", start: 0, length: 0x60 }] }).undescribed[0]?.bytes === 1, "a byte between spaced cells is not covered");
+  const ax = parseXdf(xdfText.replace('mmedmajorstridebits="0" mmedminorstridebits="0"', 'mmedmajorstridebits="-16" mmedminorstridebits="0"')).tables[0];
+  t(JSON.stringify(readTable(A, ax).xLabels) === "[300,200,100]", "a negative stride reverses an axis read from the file");
 }

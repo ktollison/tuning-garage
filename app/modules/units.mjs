@@ -106,7 +106,7 @@ const UNIT_PATTERNS = [
   [/\blb\s*\/?\s*min\b|lbs?\/min|pounds?\s*per\s*min/i, "lb/min"],
   // after lb/min so "lb/min" can never be read as an hourly rate
   [/\blb\s*\/?\s*(h|hr|hour)\b|lbs?\/(h|hr)|pounds?\s*per\s*(h|hr|hour)\b/i, "lb/h"],
-  [/\bg\s*\/\s*s\b|grams?\s*per\s*sec|\bgps\b/i, "g/s"],
+  [/\bg\s*\/\s*s(ec)?\b|grams?\s*per\s*sec|\bgps\b/i, "g/s"],
   [/\bkm\s*\/?\s*h\b|kph|km\/hr/i, "km/h"],
   [/\bmph\b|miles\s*per\s*hour/i, "mph"],
 ];
@@ -117,7 +117,7 @@ const PASSTHROUGH = [
   [/\bhz\b|hertz/i, "Hz"], [/\brpm\b/i, "RPM"], [/%|percent/i, "%"],
   [/\bdeg(rees)?\b|[°](?!\s*[FC])/i, "°"], [/\bms\b|millisec/i, "ms"],
   [/\bmv\b|millivolt/i, "mV"], [/\b(volts?|v)\b/i, "V"], [/\bkpa?\/s\b/i, "kPa/s"], [/\bafr\b/i, "AFR"],
-  [/^λ$|\blambda\b/i, "λ"], [/^(eq|equiv\w*)$/i, "EQ"], [/\bsec(onds?)?\b|\bs\b/i, "s"],
+  [/^λ$|\blambda\b/i, "λ"], [/^(eqr?|equiv\w*)$/i, "EQ"], [/\bsec(onds?)?\b|\bs\b/i, "s"],
 ];
 
 /**

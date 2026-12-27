@@ -20,6 +20,7 @@ jobs:
     # submissions go to the public project only — never run in a private copy
     if: github.repository == 'ktollison/tuning-garage'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:

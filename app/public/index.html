@@ -1061,7 +1061,7 @@ function tableDiffHtml(td) {
     <h3 style="margin-top:14px">Tables changed — read through ${esc(td.xdf.split("/").pop())}</h3>
     <table><tr><th>Table</th><th>Cells</th><th>Avg Δ</th><th>Max Δ</th><th>Examples</th></tr>
       ${td.changed.map(t => `<tr>
-        <td><b>${esc(t.title)}</b>${t.categories?.length ? `<div class="note">${esc(t.categories.join(" / "))}</div>` : ""}${t.layoutAmbiguous ? `<div class="note" style="color:var(--warn)">⚠ ambiguous row/col layout flag — verify orientation</div>` : ""}</td>
+        <td><b>${esc(t.title)}</b>${t.categories?.length ? `<div class="note">${esc(t.categories.join(" / "))}</div>` : ""}</td>
         <td class="num">${t.changedCells} / ${t.totalCells}</td>
         <td class="num">${t.avgDelta > 0 ? "+" : ""}${t.avgDelta} ${esc(t.units || "")}</td>
         <td class="num">${t.maxDelta > 0 ? "+" : ""}${t.maxDelta} ${esc(t.units || "")}</td>
@@ -1085,7 +1085,7 @@ async function viewXdf(rel) {
       <h3>${esc(cat)} <span class="note">(${ts.length})</span></h3>
       <table><tr><th>Table</th><th>Size</th><th>Address</th><th>Format</th><th>Units</th></tr>
         ${ts.map(t => `<tr>
-          <td>${esc(t.title)}${t.layoutAmbiguous ? ` <span class="badge unverified">layout?</span>` : ""}</td>
+          <td>${esc(t.title)}</td>
           <td class="num">${t.rows}×${t.cols}</td>
           <td class="num">${t.address != null ? "0x" + t.address.toString(16).toUpperCase() : "—"}</td>
           <td class="note">${t.bits}-bit ${t.signed ? "signed" : "unsigned"} ${t.lsbFirst ? "LSB" : "MSB"}</td>
@@ -1119,14 +1119,17 @@ async function analyzeBin(rel) {
   const osKnown = osInProfile && !/fill in/i.test(osInProfile);
   const st = r.stock, vs = name => { const g = st?.regions?.find(x => x.name === name);
     return !g ? "" : g.bytesChanged ? ` · <b>${g.bytesChanged.toLocaleString()} byte${g.bytesChanged === 1 ? "" : "s"} changed from stock</b>` : ` · <span class="note">matches stock</span>`; };
+  const fa = r.factory, fb = name => { const s = fa?.segments.find(x => x.name === name)?.status;
+    return !s || fa.status === "unknown" ? "" : s === "changed" ? ` · <b style="color:var(--warn)">not factory</b>` : ` · <span class="note">${s === "factory" ? "factory" : "not listed"}</span>`; };
   $("#analysis").innerHTML = `
     <div class="note" style="margin-bottom:8px">${esc(r.file)}</div>
     <table>
       <tr><td>PCM</td><td>${esc(r.model || r.pcm || "?")}</td></tr>
       <tr><td>OS ID</td><td><b>${r.osId ?? "?"}</b>${r.osId && !osKnown ? ` — <a href="#" onclick="setOsId(${jsq(r.osId)});return false">set on vehicle profile</a>` : ""}${r.osId && osKnown && String(r.osId) !== osInProfile ? ` — <b style="color:var(--warn)">⚠ vehicle.md says ${esc(osInProfile)}</b>` : ""}</td></tr>
       ${st ? `<tr><td>Against stock</td><td><b>${esc(st.text)}</b>${st.regions ? `<div class="note">Compared with ${esc(st.file)}</div>` : ""}${(st.warnings || []).map(w => `<div style="color:var(--warn)">⚠ ${esc(w)}</div>`).join("")}${learn("stockMatch")}</td></tr>` : ""}
-      <tr><td>OS checksum</td><td>${cs(r.osChecksum)}</td></tr>
-      ${(r.segments || []).map(s => `<tr><td>${esc(s.name)}</td><td>${s.error ? `❌ ${esc(s.error)}` : `cal ${s.calId} ${esc(s.version || "")} · checksum ${cs(s.checksum)}${vs(s.name)}`}</td></tr>`).join("")}
+      ${fa ? `<tr><td>Factory check</td><td><b>${esc(fa.text)}</b>${learn("factoryCheck")}</td></tr>` : ""}
+      <tr><td>OS checksum</td><td>${cs(r.osChecksum)}${fb("OS")}</td></tr>
+      ${(r.segments || []).map(s => `<tr><td>${esc(s.name)}</td><td>${s.error ? `❌ ${esc(s.error)}` : `cal ${s.calId} ${esc(s.version || "")} · checksum ${cs(s.checksum)}${vs(s.name)}${fb(s.name)}`}</td></tr>`).join("")}
       ${r.eeprom ? `<tr><td>VIN (draft read)</td><td>${esc(r.eeprom.vin)}${vinRowNote(r.eeprom.vin, vprofile)} · serial ${esc(r.eeprom.serial)} · BCC ${esc(r.eeprom.broadcastCode)}</td></tr>` : ""}
       <tr><td>SHA-256</td><td style="font-family:ui-monospace,Menlo,monospace;font-size:11px;overflow-wrap:anywhere">${r.sha256}</td></tr>
       ${r.osId ? `<tr><td>Definitions</td><td>${STATE.definitions.some(d => d.osId === String(r.osId))
@@ -1497,7 +1500,7 @@ async function uploadFile(e, kind) {
       const vinNote = r.vinCheck?.status === "unknown"
         ? ` · VIN ${r.vinCheck.vin} — confirm it's this car, then set it on the profile`
         : r.vinCheck?.status === "match" ? " · VIN matches profile ✅" : "";
-      flash(`Saved ${r.saved} — ${r.analysis.pcm || ""} OS ${r.analysis.osId || "?"}, ${r.analysis.checksumSummary}${vinNote}${r.milestoneChecked ? " 🏁 stock-read milestone checked!" : ""}`);
+      flash(`Saved ${r.saved} — ${r.analysis.pcm || ""} OS ${r.analysis.osId || "?"}, ${r.analysis.checksumSummary}${vinNote}${r.milestoneChecked ? " 🏁 stock-read milestone checked!" : ""}${r.factory?.status === "changed" ? ` ⚠ ${r.factory.text} This car may have been tuned before you read it.` : ""}`);
     } else {
       flash(`Saved ${r.saved} (${fmtSize(r.size)})`);
     }

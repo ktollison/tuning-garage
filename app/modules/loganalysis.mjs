@@ -18,15 +18,17 @@ import { traceMaf, traceNotes, MAF_TRACE } from "./maftable.mjs";
 // loosely and always let the caller override.
 const PATTERNS = {
   time:        [/^time/i, /offset/i, /elapsed/i],
-  rpm:         [/engine\s*speed/i, /\brpm\b/i],
+  // "Desired Idle Speed (RPM)" and "Start Up ECT" are not the live reading
+  rpm:         [/engine\s*speed/i, /^(?!.*\b(desired|target|commanded)\b).*\brpm\b/i],
   // HP Tuners calls these "Mass Airflow Sensor" (Hz) and "Mass Airflow (SAE)"
   // (lb/min) — neither contains "MAF", and the two are told apart only by
   // their unit, so the frequency channel is matched on its declared [Hz].
   mafHz:       [/maf.*(freq|hz)/i, /\bmaf\s*hz\b/i, /mass\s*air\s*flow.*\[\s*hz\s*\]/i],
   mafGs:       [/maf.*(g\/s|gps|g per|airflow|air flow)/i, /mass\s*air\s*flow\b(?!.*\[\s*hz\s*\])/i],
-  ltft:        [/ltft/i, /long\s*term.*(fuel|trim)/i],
-  stft:        [/stft/i, /short\s*term.*(fuel|trim)/i],
-  ect:         [/\bect\b/i, /coolant/i],
+  // PCM Logger shortens it: "Long Term FT Left Bank"
+  ltft:        [/ltft/i, /long\s*term.*(fuel|trim|\bft\b)/i],
+  stft:        [/stft/i, /short\s*term.*(fuel|trim|\bft\b)/i],
+  ect:         [/^(?!.*\bstart).*\bect\b/i, /^(?!.*\bstart).*coolant/i],
   iat:         [/\biat\b/i, /intake\s*air\s*temp/i],
   tps:         [/\btps\b/i, /throttle\s*position/i, /pedal/i],
   map:         [/\bmap\b/i, /manifold\s*abs/i],
@@ -36,12 +38,12 @@ const PATTERNS = {
   // — which is exactly the handoff worth seeing.
   dynAir:      [/dyn(amic)?\s*air/i],
   pe:          [/power\s*enrich/i, /\bpe\b/i],
-  closedLoop:  [/closed.?loop/i, /fuel\s*sys/i, /\bcl\b/i],
+  closedLoop:  [/closed.?loop/i, /fuel\s*sys/i, /\bcl\b/i, /\bloop\s*status/i],
   knockRetard: [/knock\s*retard/i, /\bkr\b/i],
-  injectorPw:  [/injector\s*pulse\s*width/i, /\bipw\b/i],
+  injectorPw:  [/injector\s*pulse\s*width/i, /\bipw\b/i, /injector\s*pwm.*\(ms\)/i],
   // PCM supply voltage. Collapsing toward 0 V is the key going off — the one
   // unambiguous sign the rest of the row is no longer the PCM's live data.
-  moduleVoltage: [/control\s*module\s*volt/i, /\b(pcm|ecm|ecu)\s*volt/i, /\b(battery|system|ignition)\s*volt/i],
+  moduleVoltage: [/control\s*module\s*volt/i, /\b(pcm|ecm|ecu)\s*volt/i, /\b(battery|system|ignition)\s*volt/i, /ignition\s*1\s*signal.*\(volts?\)/i],
   fuelPressure: [/fuel\s*(rail\s*)?press/i],
   spark:       [/spark\s*adv/i, /ignition\s*timing/i, /timing\s*adv/i],
   // HP Tuners writes the noun first ("Equivalence Ratio Commanded"), so match
@@ -49,7 +51,7 @@ const PATTERNS = {
   // "EQ Ratio Commanded" / "Commanded EQ Ratio" (GM enhanced) went undetected:
   // with no commanded channel only the λ 1.0 backstop ran, and a WOT bin 11.8%
   // leaner than commanded passed.
-  commandedAfr:[/commanded.*(afr|equiv|lambda|\beq\b)/i, /\beq\s*cmd\b/i, /afr.*(cmd|command)/i, /target.*(afr|lambda)/i,
+  commandedAfr:[/commanded.*(afr|equiv|lambda|\beq\b)/i, /\beq\s*cmd\b/i, /afr.*(cmd|command)/i, /target.*(afr|lambda|a\/f|equiv)/i,
                 /(equiv|lambda|air-?fuel\s*ratio|\beq\b).*command/i],
   // On Gen III there is no CAN wideband: the controller feeds the MPVI's
   // analog input over the ProLink cable, and VCM Scanner names that channel
@@ -127,7 +129,17 @@ export function detectChannels(headers) {
 // unnoticed until a real export was tried. Sparse files must be run through
 // densify() before any row-wise filtering.
 const splitCsv = l => l.split(",").map(c => c.trim().replace(/^"|"$/g, ""));
-const toNum = c => { const v = parseFloat(c); return Number.isFinite(v) ? v : c; };
+// a date or a clock time stays text: "2026-12-20 15:00" is not the number 2026
+const CLOCK = /^\d+((\.\d+)?:\d|-\d+-\d)/;
+const toNum = c => { const v = parseFloat(c); return Number.isFinite(v) && !CLOCK.test(c) ? v : c; };
+
+// PCM Logger writes elapsed time as "00:01:23.4567890", with days in front of a
+// dot when there are any. In seconds, or null when it is not a time like that.
+const TIME_SPAN = /^(?:(\d+)\.)?(\d{1,2}):(\d{2}):(\d{2}(?:\.\d+)?)$/;
+function spanSeconds(v) {
+  const m = typeof v === "string" ? v.match(TIME_SPAN) : null;
+  return m ? +((m[1] || 0) * 86400 + m[2] * 3600 + m[3] * 60 + +m[4]).toFixed(4) : null;
+}
 
 // Channel names can contain unquoted commas. A real export carried
 // "MPVI2.1 -> AEM 30-(03x0,2340,5130)" — the device's part numbers — which
@@ -222,6 +234,8 @@ export function parseCsv(text) {
   if (lines[1] && !looksNumeric(splitCsv(lines[1]))) start = 2;
   const rows = [];
   for (let i = start; i < lines.length; i++) rows.push(splitCsv(lines[i]).map(toNum));
+  for (const i of detectCandidates(headers).time || [])
+    for (const r of rows) r[i] = spanSeconds(r[i]) ?? r[i];
   return { headers, rows, unitsRow: start === 2 ? splitCsv(lines[1]) : null, format: "plain", sparse: false };
 }
 
@@ -415,6 +429,29 @@ export function makeLoopReader(parsed, ch) {
     if (sae) { const s = SAE_FUEL_STATUS[v]; return s ? { closed: s[0], reason: s[1] } : null; }
     return { closed: v !== 0, reason: "other" };
   };
+}
+
+// PCM Logger's "Loop Status" says only Open or Closed, and it has been reported
+// the wrong way round on a P01 (UniversalPatcher corrected its copy in 2025).
+// Backwards, it would keep the open-loop rows and throw the closed-loop ones away,
+// so the trims have to back it up: short-term trim works in closed loop and rests
+// at 0 in open loop. In three real logs it was off 0 on 94 % or more of the
+// closed-loop rows and under 1 % of the open-loop ones.
+export const LOOP_PROOF = { minRows: 20, share: 0.5, runningRpm: 400 };
+export function checkLoopStatus(parsed, ch) {
+  const header = parsed.headers[ch.closedLoop];
+  if (!/\bloop\s*status/i.test(header || "") || /closed.?loop/i.test(header)) return null;
+  const loop = makeLoopReader(parsed, ch), n = { open: [0, 0], closed: [0, 0] };
+  for (const row of parsed.rows) {
+    const s = loop(row), rpm = num(row, ch.rpm), trims = [].concat(ch.stft ?? []).map(i => num(row, i)).filter(v => v !== null);
+    if (!s || !trims.length || (rpm !== null && rpm < LOOP_PROOF.runningRpm)) continue;
+    const c = n[s.closed ? "closed" : "open"];
+    c[0]++; if (trims.some(v => v !== 0)) c[1]++;
+  }
+  const share = ([rows, moving]) => rows >= LOOP_PROOF.minRows ? moving / rows : null;
+  const open = share(n.open), closed = share(n.closed);
+  const lead = open === null && closed === null ? 0 : (closed ?? 0) - (open ?? 0);
+  return { header, verdict: lead >= LOOP_PROOF.share ? "agrees" : lead <= -LOOP_PROOF.share ? "backwards" : "unproven" };
 }
 
 // Trims are only trustworthy in closed loop with working feedback.
@@ -984,8 +1021,10 @@ export function detectScale(header, sampleValues) {
   // "WB EQ Ratio 1" whose logged unit is λ — the name and the unit disagree,
   // and believing the name would inverse the mixture (λ 0.85 is rich, EQ 0.85
   // is lean). The unit comes from the logging tool; the name is user-typed.
-  const declared = full.match(/\[([^\]]+)\]\s*$/)?.[1]?.trim().toLowerCase() || null;
-  const name = full.replace(/\s*\[[^\]]*\]\s*$/, "").toLowerCase();
+  // PCM Logger's "(EQR)" is a stated unit too, 14.7 ÷ AFR, so above 1.00 = rich
+  const UNIT = /\s*(?:\[([^\]]+)\]|\((eqr)\))\s*$/i, stated = full.match(UNIT);
+  const declared = (stated?.[1] ?? stated?.[2])?.trim().toLowerCase() || null;
+  const name = full.replace(UNIT, "").toLowerCase();
   const fromUnit = declared === null ? null
     : /^(λ|lambda)$/.test(declared) ? "lambda"
     : /^(eq|equiv)/.test(declared) ? "eq"
@@ -2331,6 +2370,10 @@ export function analyze(text, rawOpts = {}) {
   const silence = findPcmSilence(full, ch, channelUnits, opts);
   if (silence.rows) parsed = { ...full, rows: full.rows.filter((_, i) => !silence.dead.has(i)) };
 
+  // a Loop Status channel is used only when the trims back it up
+  const loopProof = opts.channels && "closedLoop" in opts.channels ? null : checkLoopStatus(parsed, ch);
+  if (loopProof && loopProof.verdict !== "agrees") { delete ch.closedLoop; delete channelUnits.closedLoop; }
+
   // λ or EQ decided once, from the data where possible, and used everywhere
   const scales = resolveScales(parsed, ch, opts);
   // A power-enrichment flag that stays off while the PCM commands rich is not a
@@ -2364,6 +2407,8 @@ export function analyze(text, rawOpts = {}) {
   const filtered = filterRows(parsed, ch, opts.filters, channelUnits, scales);
   filtered.warnings.unshift(...settingNotes, ...setup.map(s => s.text));
   if (badPe) filtered.warnings.push(`“${badPe.column}” ${badPe.never ? "never turned on" : "was off"}, yet the PCM commanded a rich mixture on ${badPe.rows}${badPe.never ? "" : ` of ${badPe.of}`} warm samples. The commanded mixture is used ${badPe.never ? "instead of" : "as well as"} the flag, so that enrichment is still checked for lean.`);
+  if (loopProof?.verdict === "backwards") filtered.warnings.push(`“${loopProof.header}” looks backwards: short-term trim was working where it says open loop and resting at 0 where it says closed. PCM Logger is known to do this on a P01. The channel was NOT used.`);
+  if (loopProof?.verdict === "unproven") filtered.warnings.push(`“${loopProof.header}” was not used, because the fuel trims in this log do not show whether it is the right way round. PCM Logger is known to have it backwards on a P01.`);
   for (const [s, role] of [[scales.cmd, "commandedAfr"], [scales.wb, "widebandAfr"]])
     if (s?.assumedLambda)
       filtered.warnings.push(`“${parsed.headers[ch[role]]}” states no unit and the log holds no evidence of which way it runs, so it was read as λ (below 1.00 = rich, the SAE convention). If it is EQ (above 1.00 = rich), every lean/rich figure is INVERTED — set its scale in the wideband options.`);

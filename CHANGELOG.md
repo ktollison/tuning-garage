@@ -10,6 +10,35 @@ the public project.
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-26
+
+Table changes are named at the right cell, PCM Logger files can be analyzed, and the
+app can tell whether a P01/P59 file is factory without a stock file.
+
+### Added
+
+- **Factory check**: analyzing a `.bin` compares each part with GM's published
+  fingerprint (CVN) for its part number, using UniversalPatcher's lists of about 8,600
+  parts. Checking in a stock read that is not factory gives a warning.
+- **PCM Logger CSVs**: its elapsed time, trim, coolant, pulse width and target mixture
+  names are recognized. Before, every time read as 0 and no row could be used.
+- Its **Loop Status** channel can be backwards on a P01, so it is used only when the fuel
+  trims agree with it. The log says when it was left out.
+- The guide says how to tell from PCMHammer's log that a read is good.
+
+### Changed
+
+- `/api/xdf` reports `columnMajor` in place of `layoutAmbiguous`.
+
+### Fixed
+
+- **XDF tables stored by column** were read by row, so Compare and the drafted changelog
+  put a change at the wrong row and column. The order now follows TunerPro, and the
+  "layout?" warning is gone.
+- XDF strides had rows and cells swapped, and negative strides were not reversed.
+- `g/sec` was read as seconds, and a desired idle speed or start-up coolant channel could
+  be taken for the live one.
+
 ## [0.59.1] - 2026-12-20
 
 Comparing two bins now names on/off switches, such as long-term fuel trim enable.
@@ -881,7 +910,8 @@ and every number that moved on the two real logs accounted for.
   undoing a fix to the first. It is now undefined, and the table diff neither
   counts such cells as changed nor lets them poison the average.
 
-[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.59.1...HEAD
+[Unreleased]: https://github.com/ktollison/tuning-garage/compare/v0.60.0...HEAD
+[0.60.0]: https://github.com/ktollison/tuning-garage/compare/v0.59.1...v0.60.0
 [0.59.1]: https://github.com/ktollison/tuning-garage/compare/v0.59.0...v0.59.1
 [0.59.0]: https://github.com/ktollison/tuning-garage/compare/v0.58.0...v0.59.0
 [0.58.0]: https://github.com/ktollison/tuning-garage/compare/v0.57.0...v0.58.0

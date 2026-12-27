@@ -18,7 +18,8 @@ recovery plan is how PCMs become paperweights.
 
 ## Files
 
-- [ ] Stock read is archived in `tunes/stock/` and verified readable
+- [ ] Stock read is archived in `tunes/stock/`, and PCMHammer's log for it said
+      "The contents of the file match the contents of the PCM"
 - [ ] The file being flashed is a **copy** with a `vNNN` name — never the stock original
 - [ ] CHANGELOG entry written for this revision (what changed and why)
 - [ ] Checksums valid (UniversalPatcher / tool confirms before write)

@@ -28,13 +28,17 @@ Not a preference — an obligation, and one worth stating plainly.
 | Project | Source | Licence |
 |---|---|---|
 | [PCMBinBuilder](https://github.com/joukoy/PCMBinBuilder) | `Source/PCmFunctions.cs` | GPL-3.0 |
-| [UniversalPatcher](https://github.com/joukoy/UniversalPatcher) | — | GPL-3.0 |
+| [UniversalPatcher](https://github.com/joukoy/UniversalPatcher) | the CVN method, and the lists in `XML/Reference` | GPL-3.0 |
 
 What was taken: the P01/P59 bin layout (segment table at `0x514`, OS ID at
 `0x504`, the EEPROM block and its `0xA0A5` check word) and the checksum
 algorithm — a 16-bit two's complement of the big-endian word sum. Translating
 code into another language produces an adaptation, so this project inherits
 GPL-3.0 and could not have been licensed any other way.
+
+`data/factory/gm-gen3.json` is condensed from UniversalPatcher 0.23.18's two CVN
+lists, gathered by its author and users. It holds part numbers and 16-bit
+fingerprints, and no calibration data.
 
 Thanks are owed regardless of the licence. Gen III tuning is only open to
 hobbyists because a handful of people documented these formats and gave the

@@ -19,6 +19,23 @@ release note seriously.
 | Other PCMs (P04/P05/P08/P10/P11/P12, E38, E54, BlackBox) | Experimental to varying degrees — check release notes before touching hardware. **2.0.0 (June 2026)** added P08, P11 and P12 support and fixed P10 image sizes |
 | Crossflash protection (2.0.0) | VIN validation, and the PCM's service number checked so an incompatible image is refused before it is written |
 
+## Is the read good? (checked in the source of 2.0.0, 2026-12-21)
+
+- After a read it compares a CRC of the file with the PCM. Look for **"The contents
+  of the file match the contents of the PCM."** in its log.
+- On a mismatch it logs **"Do not use this file"** and still saves the file under the
+  name you chose. If it cannot identify the flash chip, it may skip the check. Run
+  Verify when neither line is there.
+- The next version plans to name such files `_badread`.
+
+## PCM Logger and Tuning Garage
+
+- Its CSV is read directly: elapsed time, channel names and on/off words.
+- **Loop Status can be backwards on a P01.** UniversalPatcher
+  [corrected its copy](https://github.com/joukoy/UniversalPatcher/issues/7) after a
+  test on one; PCM Logger 2.0.0 still has the old order. The app checks it against
+  the fuel trims and leaves it out when they disagree.
+
 ## Workflow facts that matter to me
 
 - Full read of my P01 = exactly **524,288 bytes**; anything else is a bad read.

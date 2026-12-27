@@ -203,6 +203,17 @@ export const EXPLAIN = {
     ],
     next: "To see which tables changed, use Compare two bins with a definition for this OS.",
   },
+  factoryCheck: {
+    pageOnly: true,        // on the analysis card
+    title: "Factory check",
+    line: "Which parts of this file are as GM released them, judged by a published fingerprint for each part number. No stock file is needed.",
+    read: [
+      "“Not factory” on a file you call stock means somebody changed that part before you read it. On your own tune it should be a part you edited.",
+      "“Not listed” is not a warning. The list covers about 8,600 parts, and nobody has recorded this one.",
+      "The list was gathered by hobbyists. A changed part has about 1 chance in 65,000 of passing anyway.",
+    ],
+    next: "To see which tables differ, compare the file with a stock read of the same OS.",
+  },
   binCompare: {
     title: "Bin compare",
     line: "What differs between two PCM files, first by region and then by table.",

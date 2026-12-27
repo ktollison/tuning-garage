@@ -10,18 +10,18 @@
 //
 //   mmedtypeflags   bit 0 (0x01)    signed
 //                   bit 1 (0x02)    LSB first (little-endian); absent = MSB
-//                   bit 2 (0x04)    row/column major — SEE THE CAVEAT BELOW
+//                   bit 2 (0x04)    column-major: stored one column at a time
 //                   bit 16 (0x10000) floating point
 //   mmedaddress     start address (hex)
 //   mmedelementsizebits  bits per cell (8/16/32)
 //   mmedrowcount / mmedcolcount      geometry
-//   mmedmajorstridebits / mmedminorstridebits  strides, in BITS
+//   mmedmajorstridebits / mmedminorstridebits  strides, in BITS (see cellOffset)
 //   BASEOFFSET offset= subtract=     applied to every address
 //
-// CAVEAT on bit 2: UniversalPatcher's reader treats the bit as "NOT row major"
-// while its writer sets it when the table IS row major — the two disagree.
-// Rather than guess, we default to row-major and set `layoutAmbiguous` on any
-// table with the bit set, so the UI can warn instead of quietly transposing.
+// Bit 2 and the strides follow TunerPro itself, as worked out for UniversalPatcher
+// 0.23.18 (its issue 14). Before that, one of UniversalPatcher's two exporters set
+// bit 2 the wrong way round, so a definition it wrote opens transposed in TunerPro
+// and here alike. Nothing in the file tells such a definition apart.
 
 import { compile } from "./expr.mjs";
 
@@ -106,7 +106,7 @@ function readAxis(ax, baseOffset, subtract) {
     bits: Number(a.mmedelementsizebits || 16),
     signed: !!(flags & 0x01),
     lsbFirst: !!(flags & 0x02),
-    layoutAmbiguous: !!(flags & 0x04),
+    columnMajor: !!(flags & 0x04),
     floating: !!(flags & 0x10000),
     majorStrideBytes: a.mmedmajorstridebits ? Number(a.mmedmajorstridebits) / 8 : null,
     minorStrideBytes: a.mmedminorstridebits ? Number(a.mmedminorstridebits) / 8 : null,
@@ -180,6 +180,22 @@ export function parseXdf(text) {
   };
 }
 
+// ---------- where a cell is ----------
+// A line is a row, or a column when the table is column-major. The major stride
+// steps from cell to cell along a line and the minor stride adds a gap after each
+// line; 0 means cells are packed, and a negative stride reverses that direction.
+export function cellOffset(z, rows, cols, r, c) {
+  const size = z.bits / 8, step = Math.abs(z.majorStrideBytes || size), minor = z.minorStrideBytes || 0;
+  const perLine = z.columnMajor ? rows : cols, lines = z.columnMajor ? cols : rows;
+  let line = z.columnMajor ? c : r, pos = z.columnMajor ? r : c;
+  if (z.majorStrideBytes < 0) pos = perLine - 1 - pos;
+  if (minor < 0) line = lines - 1 - line;
+  const gap = Math.min(Math.abs(minor - size), Math.abs(minor));
+  return line * ((perLine - 1) * step + size + gap) + pos * step;
+}
+// an axis is one line, whatever its flag or minor stride say
+const axisOffset = (ax, n, i) => cellOffset({ bits: ax.bits, majorStrideBytes: ax.majorStrideBytes }, 1, n, 0, i);
+
 // ---------- reading values out of a bin ----------
 // Floating-point cells (flag 0x10000) are IEEE 754 and must be decoded as such:
 // read as integers, a 1.5 came out as 1069547520. Only 32- and 64-bit floats
@@ -203,16 +219,13 @@ function readCell(buf, off, bits, signed, lsbFirst, floating = false) {
 export function readTable(buf, table) {
   const z = table.z;
   if (!z || z.address == null) return { error: "table has no z-axis address" };
-  const bytes = z.bits / 8;
   const rows = table.rows || 1, cols = table.cols || 1;
-  const rowStride = z.majorStrideBytes || cols * bytes;
-  const colStride = z.minorStrideBytes || bytes;
   const f = makeEval(z.equation);
   const values = [], raws = [];
   for (let r = 0; r < rows; r++) {
     const vr = [], rr = [];
     for (let c = 0; c < cols; c++) {
-      const raw = readCell(buf, z.address + r * rowStride + c * colStride, z.bits, z.signed, z.lsbFirst, z.floating);
+      const raw = readCell(buf, z.address + cellOffset(z, rows, cols, r, c), z.bits, z.signed, z.lsbFirst, z.floating);
       rr.push(raw);
       vr.push(raw === null ? null : +f(raw).toFixed(z.decimals ?? 2));
     }
@@ -223,9 +236,9 @@ export function readTable(buf, table) {
     if (ax.labels?.length) return ax.labels;
     if (ax.address == null) return null;
     const n = ax.indexCount || (ax === table.x ? cols : rows);
-    const g = makeEval(ax.equation), ab = ax.bits / 8;
+    const g = makeEval(ax.equation);
     return Array.from({ length: n }, (_, i) => {
-      const raw = readCell(buf, ax.address + i * ab, ax.bits, ax.signed, ax.lsbFirst, ax.floating);
+      const raw = readCell(buf, ax.address + axisOffset(ax, n, i), ax.bits, ax.signed, ax.lsbFirst, ax.floating);
       return raw === null ? null : +g(raw).toFixed(ax.decimals ?? 2);
     });
   };
@@ -233,7 +246,6 @@ export function readTable(buf, table) {
     title: table.title, rows, cols, values, raws,
     xLabels: axisVals(table.x), yLabels: axisVals(table.y),
     units: z.units, equation: z.equation,
-    layoutAmbiguous: z.layoutAmbiguous,
   };
 }
 
@@ -252,11 +264,10 @@ function describedBits(xdf, length) {
   const mark = (at, n) => { if (at >= 0) seen.fill(0xff, at, at + n); };
   for (const { z, rows, cols } of xdf.tables) {
     if (z?.address == null) continue;
-    const n = z.bits / 8, rowStride = z.majorStrideBytes || cols * n, colStride = z.minorStrideBytes || n;
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) mark(z.address + r * rowStride + c * colStride, n);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) mark(z.address + cellOffset(z, rows, cols, r, c), z.bits / 8);
   }
   for (const t of xdf.tables) for (const ax of [t.x, t.y])
-    if (ax?.address != null && !ax.labels?.length) mark(ax.address, (ax.indexCount || (ax === t.x ? t.cols : t.rows)) * ax.bits / 8);
+    if (ax?.address != null && !ax.labels?.length) for (let i = 0, n = ax.indexCount || (ax === t.x ? t.cols : t.rows); i < n; i++) mark(ax.address + axisOffset(ax, n, i), ax.bits / 8);
   for (const c of xdf.constants) if (c.address !== null) mark(c.address, c.bits / 8);
   for (const s of xdf.switches) if (s.address !== null) for (let i = 0, n = s.bits / 8; i < n; i++) {
     const at = s.address + (s.lsbFirst ? i : n - 1 - i);
@@ -313,7 +324,7 @@ export function diffTables(bufA, bufB, xdf, { limit = 200, regions = null } = {}
       totalCells: a.rows * a.cols, changedCells: cells, undefinedCells,
       maxDelta: +maxDelta.toFixed(4), avgDelta: +(sumDelta / cells).toFixed(4),
       yRange: range(rows, a.rows, a.yLabels, t.y, "rows"), xRange: range(cols, a.cols, a.xLabels, t.x, "columns"),
-      examples, deltas, layoutAmbiguous: a.layoutAmbiguous,
+      examples, deltas,
     });
   }
   changed.sort((x, y) => y.changedCells - x.changedCells);

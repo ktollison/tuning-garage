@@ -1,6 +1,6 @@
 # Tuning Garage — User Guide
 
-*Last checked against **v0.59.1**.*
+*Last checked against **v0.60.0**.*
 
 A file-based system for tracking DIY engine tuning: versioned tune files,
 session logs, datalog analysis, and a learning tracker, with a local web app on
@@ -116,6 +116,12 @@ the same module is also a cross-check that the read is good.
 
 ![The Tunes tab](guide/images/tunes.png)
 
+**Check that the read is good before you upload it.** PCMHammer compares what it read
+with the PCM at the end, and its log must say "The contents of the file match the
+contents of the PCM." It saves the file even when they do not match, with only a
+"Do not use this file" line in the log. If neither line is there, run its Verify.
+Good checksums are not proof of a good read, because they do not cover every byte.
+
 This is the single most valuable thing in the repository. With it, returning to
 stock is a five-minute local flash. Without it, "stock" has to come from the
 manufacturer — a subscription, an internet connection, and a working
@@ -135,6 +141,11 @@ sailed through as somebody's baseline.
 
 Checksum *verification* happens here. Checksum *repair* is UniversalPatcher's
 job, deliberately.
+
+**Factory check.** Each part of the file is compared with GM's published fingerprint
+for its part number, so you can tell whether a file is stock without having a stock
+file. Do this with your first read: "not factory" there means the car was tuned
+before you got to it. "Not listed" only means nobody has recorded that part.
 
 **Against stock.** A revision's `.bin` is also compared with your archived stock
 read, byte for byte. Each segment shows "matches stock" or how many bytes changed,
@@ -218,6 +229,10 @@ disk** — and warns when they differ:
 Log with VCM Scanner (or PCM Logger). Then **export a CSV** — `Scan → Export`;
 see [reference/vcm-scanner-csv-export.md](reference/vcm-scanner-csv-export.md)
 for the channel list worth logging and why the context channels matter.
+
+PCM Logger saves a CSV as it records, so there is nothing to export. Its **Loop
+Status** channel can be backwards on a P01, so the app uses it only when the fuel
+trims in the same log agree with it, and says so when they do not.
 
 Drop both the `.hpl` and the `.csv` on **Upload datalogs** in the **Datalogs**
 tab, for one log or a whole day's. The proprietary format stays readable in HP
@@ -713,6 +728,7 @@ curl -fsSL -o scripts\update.mjs https://raw.githubusercontent.com/ktollison/tun
 | Update says the tests failed | Nothing was changed. Report it on [Discussions](https://github.com/ktollison/tuning-garage/discussions) |
 | The header still shows the old version after updating | Restart the app: run the launcher again |
 | Bin analysis says "no platform module recognises this file" | Not a Gen III GM bin, or a partial read. A P01 full read is exactly 524,288 bytes |
+| A table from an XDF looks scrambled | Its row/column flag is probably wrong, and TunerPro will show the same. XDFs exported by UniversalPatcher before 0.23.18 can have this |
 | Compare shows byte counts but no tables | No XDF for that OS in `definitions/<OS>/` |
 
 ---

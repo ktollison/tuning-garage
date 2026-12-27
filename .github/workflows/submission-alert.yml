@@ -23,6 +23,7 @@ permissions:
 jobs:
   alert:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Only submissions, and only on the public project. Ordinary bug reports
     # are not worth a phone buzz, and a private copy has no submissions.
     if: github.repository == 'ktollison/tuning-garage' && contains(join(github.event.issue.labels.*.name, ','), 'submission')

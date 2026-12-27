@@ -18,6 +18,7 @@ import { analyzeBuffer, regionMap } from "./modules/index.mjs";
 import { analyze as analyzeLog, FUELS, parseCsv, normalizeTime, compareAnalyses, mixtureLint } from "./modules/loganalysis.mjs";
 import { planImport, MAX_LOG_BYTES } from "./modules/logimport.mjs";
 import { compareRegions, stockMatch } from "./modules/stockmatch.mjs";
+import { factoryCheck } from "./modules/factory.mjs";
 import { combineKnock } from "./modules/knockmap.mjs";
 import { combineFuel } from "./modules/fuelmap.mjs";
 import { readMafTable } from "./modules/maftable.mjs";
@@ -40,7 +41,7 @@ if (Number(process.versions.node.split(".")[0]) < MIN_NODE) {
 }
 
 const execFileP = promisify(execFile);
-const APP_VERSION = "0.59.1"; // keep in step with CHANGELOG.md — CI enforces the match
+const APP_VERSION = "0.60.0"; // keep in step with CHANGELOG.md — CI enforces the match
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.env.TUNING_REPO || path.join(__dirname, ".."));
 const PUBLIC = path.join(__dirname, "public");
@@ -927,7 +928,7 @@ async function handleApi(req, res, url) {
     const buf = await fsp.readFile(p);
     const analysis = analyzeBuffer(buf);
     if (!analysis) return send(200, { analyzable: false, reason: "no platform module recognizes this file (size/signature mismatch — partial or non-Gen3 read?)" });
-    return send(200, { analyzable: true, file: webPath(p), ...analysis, stock: await againstStock(p, buf, analysis) });
+    return send(200, { analyzable: true, file: webPath(p), ...analysis, stock: await againstStock(p, buf, analysis), factory: factoryCheck(buf, analysis) });
   }
 
   // ----- segment-aware bin compare -----
@@ -1127,7 +1128,9 @@ async function handleApi(req, res, url) {
         }
       } catch {}
     }
-    return send(200, { saved: rel, size: body.length, analysis, vinCheck, milestoneChecked });
+    // a stock read that is not factory everywhere means somebody tuned this car before
+    const factory = kind === "stock" && analysis ? factoryCheck(body, analysis) : null;
+    return send(200, { saved: rel, size: body.length, analysis, vinCheck, milestoneChecked, factory });
   }
 
   // ----- datalog CSV quick summary -----
@@ -1442,7 +1445,7 @@ async function handleApi(req, res, url) {
         tables: parsed.tables.map(t => ({
           id: t.id, title: t.title, categories: t.categories, rows: t.rows, cols: t.cols,
           address: t.z?.address, bits: t.z?.bits, units: t.z?.units,
-          signed: t.z?.signed, lsbFirst: t.z?.lsbFirst, layoutAmbiguous: t.z?.layoutAmbiguous,
+          signed: t.z?.signed, lsbFirst: t.z?.lsbFirst, columnMajor: t.z?.columnMajor,
         })),
         constants: parsed.constants.map(c => ({ id: c.id, title: c.title, units: c.units, address: c.address })),
       });
